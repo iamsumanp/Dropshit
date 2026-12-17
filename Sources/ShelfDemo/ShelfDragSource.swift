@@ -244,7 +244,8 @@ final class DragInitiatorView: NSView, NSDraggingSource, NSFilePromiseProviderDe
             return
         }
         // Dropped back onto itself: replacing it would delete the original.
-        if url.resolvingSymlinksInPath().standardizedFileURL
+        if FileManager.default.fileExists(atPath: sourceURL.path),
+           url.resolvingSymlinksInPath().standardizedFileURL
             == sourceURL.resolvingSymlinksInPath().standardizedFileURL {
             completionHandler(nil)
             return

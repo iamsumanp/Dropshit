@@ -33,6 +33,8 @@ final class OCRService: ObservableObject {
     }
 
     private struct QueuedTask {
+        /// Tells a cancelled run apart from a new one for the same item.
+        let runID = UUID()
         let itemID: UUID
         let shelfID: UUID
         let job: Job
@@ -96,8 +98,9 @@ final class OCRService: ObservableObject {
     private func run(_ task: QueuedTask) async {
         let progressClosure: @Sendable (Double) -> Void = { [weak self] p in
             Task { @MainActor [weak self] in
-                // Absent → cancelled; don't bring the overlay back.
-                guard let self, self.progress[task.itemID] != nil else { return }
+                // Ignore late updates from a finished or cancelled run.
+                guard let self, self.inFlight?.runID == task.runID,
+                      self.inFlightTask?.isCancelled == false else { return }
                 self.progress[task.itemID] = p
             }
         }

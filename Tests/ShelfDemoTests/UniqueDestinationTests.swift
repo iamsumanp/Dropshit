@@ -52,4 +52,15 @@ final class UniqueDestinationTests: XCTestCase {
             tempDir.appendingPathComponent("README (1)")
         )
     }
+
+    func test_broken_symlink_counts_as_taken() throws {
+        let taken = tempDir.appendingPathComponent("foo.jpg")
+        try FileManager.default.createSymbolicLink(
+            atPath: taken.path, withDestinationPath: "missing.jpg"
+        )
+        XCTAssertEqual(
+            UniqueDestination.url(preferred: taken),
+            tempDir.appendingPathComponent("foo (1).jpg")
+        )
+    }
 }

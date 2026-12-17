@@ -133,9 +133,16 @@ struct SettingsView: View {
             VStack(alignment: .leading, spacing: 6) {
                 Text(L("Updates"))
                     .font(.system(size: 13, weight: .medium))
-                Toggle(L("Automatically check for updates"), isOn: $autoCheckUpdates)
-                    .toggleStyle(.switch)
-                Text(L("settings.updates.description"))
+                let canUpdate = UpdateController.isConfigured
+                Toggle(
+                    L("Automatically check for updates"),
+                    isOn: canUpdate ? $autoCheckUpdates : .constant(false)
+                )
+                .toggleStyle(.switch)
+                .disabled(!canUpdate)
+                Text(L(canUpdate
+                       ? "settings.updates.description"
+                       : "settings.updates.unavailable"))
                     .font(.system(size: 11))
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)

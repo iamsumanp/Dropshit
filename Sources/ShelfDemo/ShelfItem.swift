@@ -99,6 +99,18 @@ struct ShelfItem: Identifiable, Equatable {
         }
     }
 
+    /// Rewrites a snippet's backing file if it is gone, at the path the item
+    /// already points to (which may have been renamed).
+    func restoreBackingFile() {
+        guard type == .text, let textContent, let fileURL,
+              !FileManager.default.fileExists(atPath: fileURL.path) else { return }
+        do {
+            try textContent.write(to: fileURL, atomically: true, encoding: .utf8)
+        } catch {
+            NSLog("Shelf: failed to restore text snippet file: \(error)")
+        }
+    }
+
     /// What "Copy" puts on the pasteboard: the text itself for snippets (their
     /// backing temp file is an implementation detail), otherwise the file.
     var pasteboardWriter: NSPasteboardWriting? {

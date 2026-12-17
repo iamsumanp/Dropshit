@@ -168,3 +168,4 @@
 "undo.clear-shelf" = "Deshacer vaciar estante";
 "undo.move-to-trash" = "Deshacer mover a la papelera";
 "undo.move-to-trash-count" = "Deshacer mover a la papelera (%lld)";
+"settings.updates.unavailable" = "Esta versión no incluye actualizaciones automáticas. Descarga las nuevas versiones manualmente.";

@@ -21,6 +21,8 @@ final class ConversionService: ObservableObject {
     let failed = PassthroughSubject<ConversionError, Never>()
 
     private struct QueuedTask {
+        /// Tells a cancelled run apart from a new one for the same item.
+        let runID = UUID()
         let itemID: UUID
         let shelfID: UUID
         let source: URL
@@ -81,8 +83,9 @@ final class ConversionService: ObservableObject {
             inFlightVideoHandle = VideoConverter.convertToMP4(
                 source: task.source,
                 progress: { [weak self] p in
-                    // Absent → cancelled; don't bring the overlay back.
-                    guard let self, self.progress[task.itemID] != nil else { return }
+                    // Ignore late updates from a finished or cancelled run.
+                    guard let self, self.inFlight?.runID == task.runID,
+                          !self.inFlightCancelled else { return }
                     self.progress[task.itemID] = p
                 },
                 completion: { [weak self] result in

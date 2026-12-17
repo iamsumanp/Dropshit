@@ -139,4 +139,36 @@ final class ShelfManagerTests: XCTestCase {
         )
         XCTAssertEqual(item.pasteboardWriter as? NSString, "hello")
     }
+
+    func test_renamed_snippet_gets_its_file_back_under_the_new_name() throws {
+        let dir = try makeTempDir()
+        let (manager, shelfID) = makeManager(in: dir)
+        let text = "snippet \(UUID().uuidString)"
+        let item = try XCTUnwrap(manager.addText(text, to: shelfID))
+        let renamed = dir.appendingPathComponent("notes.txt")
+        try manager.renameItem(id: item.id, to: renamed, in: shelfID)
+        try FileManager.default.removeItem(at: renamed)
+
+        manager.pruneMissingFiles()
+
+        XCTAssertEqual(manager.items(of: shelfID).first?.fileURL, renamed)
+        XCTAssertEqual(try? String(contentsOf: renamed, encoding: .utf8), text)
+    }
+
+    func test_undo_restores_snippet_file_immediately() throws {
+        let dir = try makeTempDir()
+        let (manager, shelfID) = makeManager(in: dir)
+        let text = "snippet \(UUID().uuidString)"
+        let item = try XCTUnwrap(manager.addText(text, to: shelfID))
+        let backing = try XCTUnwrap(item.fileURL)
+        addTeardownBlock { try? FileManager.default.removeItem(at: backing) }
+        manager.captureTrashUndo(items: [item], trashedURLs: [:], in: shelfID)
+        manager.removeItem(id: item.id, from: shelfID)
+        try FileManager.default.removeItem(at: backing)
+
+        manager.performUndo()
+
+        XCTAssertEqual(manager.items(of: shelfID).map(\.id), [item.id])
+        XCTAssertEqual(try? String(contentsOf: backing, encoding: .utf8), text)
+    }
 }

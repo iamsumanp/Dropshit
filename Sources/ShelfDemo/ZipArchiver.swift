@@ -30,12 +30,15 @@ enum ZipArchiver {
             let staged = UniqueDestination.url(
                 preferred: contents.appendingPathComponent(source.lastPathComponent)
             )
+            // Stage what a symlink points to: a relative link would be broken
+            // in the staging folder and make zip fail.
+            let target = source.resolvingSymlinksInPath()
             do {
                 do {
-                    try fm.linkItem(at: source, to: staged)
+                    try fm.linkItem(at: target, to: staged)
                 } catch {
                     try? fm.removeItem(at: staged)
-                    try fm.copyItem(at: source, to: staged)
+                    try fm.copyItem(at: target, to: staged)
                 }
             } catch {
                 throw Failure(errorDescription: String(

@@ -60,4 +60,20 @@ final class ZipArchiverTests: XCTestCase {
         try ZipArchiver.archive([first, try makeFile("b.txt")], to: first)
         XCTAssertEqual(try entries(in: first), ["b.txt", "out.zip"])
     }
+
+    /// A relative link stops resolving once it is staged somewhere else.
+    func test_relative_symlinks_with_the_same_name() throws {
+        var links: [URL] = []
+        for folder in ["one", "two"] {
+            _ = try makeFile("\(folder)/real.txt")
+            let link = dir.appendingPathComponent("\(folder)/link.txt")
+            try FileManager.default.createSymbolicLink(
+                atPath: link.path, withDestinationPath: "real.txt"
+            )
+            links.append(link)
+        }
+        let output = dir.appendingPathComponent("out.zip")
+        try ZipArchiver.archive(links, to: output)
+        XCTAssertEqual(try entries(in: output), ["link (1).txt", "link.txt"])
+    }
 }

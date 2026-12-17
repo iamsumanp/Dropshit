@@ -279,6 +279,7 @@ final class ShelfManager: ObservableObject {
                 guard item.type != .text, let url = item.fileURL else { return true }
                 return fm.fileExists(atPath: url.path)
             }
+            restored.forEach { $0.restoreBackingFile() }
             withAnimation(.spring(response: 0.4, dampingFraction: 0.85)) {
                 shelves[idx].items.append(contentsOf: restored)
             }
@@ -298,8 +299,8 @@ final class ShelfManager: ObservableObject {
             for item in shelves[sIdx].items {
                 guard let url = item.fileURL,
                       !fm.fileExists(atPath: url.path) else { continue }
-                if item.type == .text, let text = item.textContent {
-                    _ = ShelfItem.writeTextToTemp(text)
+                if item.type == .text {
+                    item.restoreBackingFile()
                 } else {
                     missing.insert(item.id)
                 }
