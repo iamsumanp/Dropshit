@@ -22,7 +22,9 @@ enum ShelfExpiry: Int, CaseIterable, Identifiable {
 }
 
 struct SettingsView: View {
-    @AppStorage("shelf.expiryDays") private var expiryDays: Int = ShelfExpiry.tenDays.rawValue
+    /// The default must match AppDelegate.runShelfExpiryPrune, where an unset
+    /// value means shelves are never deleted.
+    @AppStorage("shelf.expiryDays") private var expiryDays: Int = ShelfExpiry.never.rawValue
     @AppStorage("shelf.autoParkTopRight") private var autoParkTopRight: Bool = false
     @AppStorage("shelf.closeOnOutsideClick") private var closeOnOutsideClick: Bool = false
     @AppStorage("SUEnableAutomaticChecks") private var autoCheckUpdates: Bool = true

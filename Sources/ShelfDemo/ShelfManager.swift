@@ -57,10 +57,11 @@ final class ShelfManager: ObservableObject {
         return cache
     }()
 
-    private let store = ShelfStore()
+    private let store: ShelfStore
     private var cancellables = Set<AnyCancellable>()
 
-    init() {
+    init(store: ShelfStore = ShelfStore()) {
+        self.store = store
         let loaded = store.load()
         self.shelves = loaded.shelves.isEmpty ? [Shelf()] : loaded.shelves
 
@@ -87,6 +88,12 @@ final class ShelfManager: ObservableObject {
                 self?.store.save(shelves: shelves, currentShelfID: shelves.last?.id)
             }
             .store(in: &cancellables)
+    }
+
+    /// Writes pending changes immediately; saves are otherwise debounced and
+    /// anything done right before quitting would be lost.
+    func saveNow() {
+        store.save(shelves: shelves, currentShelfID: shelves.last?.id)
     }
 
     // MARK: - Queries
@@ -163,7 +170,7 @@ final class ShelfManager: ObservableObject {
         guard days > 0 else { return [] }
         let cutoff = Date().addingTimeInterval(-Double(days) * 86_400)
         let tempPath = FileManager.default.temporaryDirectory
-            .standardizedFileURL.path
+            .standardizedFileURL.path + "/"
 
         let expired = shelves.filter { shelf in
             // Pinned shelves are exempt from auto-expiry regardless of age.
@@ -269,7 +276,7 @@ final class ShelfManager: ObservableObject {
             }
             guard let idx = index(of: shelfID) else { return }
             let restored = items.filter { item in
-                guard let url = item.fileURL else { return true }
+                guard item.type != .text, let url = item.fileURL else { return true }
                 return fm.fileExists(atPath: url.path)
             }
             withAnimation(.spring(response: 0.4, dampingFraction: 0.85)) {
@@ -279,19 +286,30 @@ final class ShelfManager: ObservableObject {
     }
 
     /// Drops items whose backing file is gone (e.g. moved to Trash from
-    /// Finder while the shelf was open). Text items have no fileURL and are
-    /// always kept. Returns the number of items removed.
+    /// Finder while the shelf was open). Text items are always kept: their
+    /// backing temp file is disposable (macOS purges old ones), so it is just
+    /// written again. Returns the number of items removed.
     @discardableResult
     func pruneMissingFiles() -> Int {
         let fm = FileManager.default
         var removed = 0
         for sIdx in shelves.indices {
-            let before = shelves[sIdx].items.count
-            shelves[sIdx].items.removeAll { item in
-                guard let url = item.fileURL else { return false }
-                return !fm.fileExists(atPath: url.path)
+            var missing: Set<UUID> = []
+            for item in shelves[sIdx].items {
+                guard let url = item.fileURL,
+                      !fm.fileExists(atPath: url.path) else { continue }
+                if item.type == .text, let text = item.textContent {
+                    _ = ShelfItem.writeTextToTemp(text)
+                } else {
+                    missing.insert(item.id)
+                }
             }
-            removed += before - shelves[sIdx].items.count
+            // This runs every two seconds. Mutating `shelves` publishes even
+            // when nothing changed, which redraws every panel and rewrites
+            // the store, so only touch it when there is something to remove.
+            guard !missing.isEmpty else { continue }
+            shelves[sIdx].items.removeAll { missing.contains($0.id) }
+            removed += missing.count
         }
         return removed
     }
@@ -331,6 +349,7 @@ final class ShelfManager: ObservableObject {
 
         if oldURL.standardizedFileURL.path != newURL.standardizedFileURL.path {
             guard !FileManager.default.fileExists(atPath: newURL.path)
+                    || Self.isSameFileWithDifferentCase(oldURL, newURL)
             else { throw RenameError.destinationExists(newURL) }
         }
 
@@ -359,6 +378,78 @@ final class ShelfManager: ObservableObject {
             isDirectory: old.isDirectory,
             cachedFolderBytes: old.cachedFolderBytes
         )
+    }
+
+    /// On a case-insensitive volume "photo.jpg" already "exists" as
+    /// "Photo.jpg"; renaming one to the other is not a collision.
+    private static func isSameFileWithDifferentCase(_ a: URL, _ b: URL) -> Bool {
+        guard a.standardizedFileURL.path
+            .caseInsensitiveCompare(b.standardizedFileURL.path) == .orderedSame
+        else { return false }
+        let fm = FileManager.default
+        let idA = try? fm.attributesOfItem(atPath: a.path)[.systemFileNumber] as? Int
+        let idB = try? fm.attributesOfItem(atPath: b.path)[.systemFileNumber] as? Int
+        return idA != nil && idA == idB
+    }
+
+    /// Renames several items, where one item's new name may be another's
+    /// current name (e.g. renumbering "File 2", "File 1"). Renames whose target
+    /// is free go first; a cycle is broken by parking one file under a
+    /// temporary name.
+    func renameItems(
+        _ plan: [(id: UUID, target: URL)],
+        in shelfID: UUID
+    ) -> (renamed: Int, failures: [(name: String, error: Error)]) {
+        let fm = FileManager.default
+        func currentURL(_ id: UUID) -> URL? {
+            items(of: shelfID).first { $0.id == id }?.fileURL
+        }
+        func holds(_ id: UUID, _ target: URL) -> Bool {
+            currentURL(id)?.standardizedFileURL.path
+                .caseInsensitiveCompare(target.standardizedFileURL.path) == .orderedSame
+        }
+
+        var pending = plan
+        var parkedFrom: [UUID: URL] = [:]
+        var renamed = 0
+        var failures: [(name: String, error: Error)] = []
+
+        while !pending.isEmpty {
+            let ready = pending.firstIndex {
+                !fm.fileExists(atPath: $0.target.path) || holds($0.id, $0.target)
+            }
+            if ready == nil,
+               let i = pending.firstIndex(where: { step in
+                   parkedFrom[step.id] == nil
+                       && pending.contains { holds($0.id, step.target) }
+               }),
+               let original = currentURL(pending[i].id) {
+                let parked = original.deletingLastPathComponent()
+                    .appendingPathComponent(".shelf-rename-\(UUID().uuidString)")
+                if (try? renameItem(id: pending[i].id, to: parked, in: shelfID)) != nil {
+                    parkedFrom[pending[i].id] = original
+                    continue
+                }
+            }
+
+            let step = pending.remove(at: ready ?? 0)
+            let name = (parkedFrom[step.id] ?? currentURL(step.id))?.lastPathComponent
+                ?? step.target.lastPathComponent
+            do {
+                try renameItem(id: step.id, to: step.target, in: shelfID)
+                renamed += 1
+            } catch {
+                failures.append((name, error))
+                if let original = parkedFrom[step.id] {
+                    try? renameItem(
+                        id: step.id,
+                        to: UniqueDestination.url(preferred: original),
+                        in: shelfID
+                    )
+                }
+            }
+        }
+        return (renamed, failures)
     }
 
     @discardableResult
@@ -545,7 +636,7 @@ final class ShelfManager: ObservableObject {
 
     private func generateThumbnail(for url: URL, replacing id: UUID) {
         let key = Self.cacheKey(for: url)
-        if let cached = Self.thumbnailCache.object(forKey: key) {
+        if let cached = Self.thumbnailCache.object(forKey: key as NSString) {
             updateThumbnail(id: id, image: cached.image, isIcon: cached.isIcon)
             return
         }
@@ -570,16 +661,18 @@ final class ShelfManager: ObservableObject {
             guard let rep else { return }
             let image = rep.nsImage
             let isIcon = (rep.type == .icon)
-            Self.thumbnailCache.setObject(CachedThumbnail(image: image, isIcon: isIcon), forKey: key)
             Task { @MainActor [weak self] in
+                Self.thumbnailCache.setObject(
+                    CachedThumbnail(image: image, isIcon: isIcon), forKey: key as NSString
+                )
                 self?.updateThumbnail(id: id, image: image, isIcon: isIcon)
             }
         }
     }
 
-    private static func cacheKey(for url: URL) -> NSString {
+    private static func cacheKey(for url: URL) -> String {
         let mod = (try? url.resourceValues(forKeys: [.contentModificationDateKey])
                     .contentModificationDate?.timeIntervalSince1970) ?? 0
-        return "\(url.path)#\(mod)" as NSString
+        return "\(url.path)#\(mod)"
     }
 }

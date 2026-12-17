@@ -419,20 +419,20 @@ private struct ExpandedShelfView: View {
             // pasteboard. Empty selection is a no-op so we don't accidentally
             // clobber the user's clipboard.
             guard id == shelfID else { return }
-            let urls: [URL]
+            let objects: [NSPasteboardWriting]
             if inFolder {
-                urls = currentEntries
+                objects = currentEntries
                     .filter { folderSelection.contains($0.id) }
-                    .map(\.url)
+                    .map { $0.url as NSURL }
             } else {
-                urls = items
+                objects = items
                     .filter { selection.contains($0.id) }
-                    .compactMap(\.fileURL)
+                    .compactMap(\.pasteboardWriter)
             }
-            guard !urls.isEmpty else { return }
+            guard !objects.isEmpty else { return }
             let pb = NSPasteboard.general
             pb.clearContents()
-            pb.writeObjects(urls.map { $0 as NSURL })
+            pb.writeObjects(objects)
         }
     }
 
@@ -1195,12 +1195,8 @@ private struct FolderEntryListItem: View {
                 .foregroundStyle(Color.white.opacity(0.5))
                 .lineLimit(1)
 
-            if entry.isDirectory {
-                InlineNavigateChevron(action: onNavigateInto)
-                    .frame(width: 16, height: 16)
-            } else {
-                Color.clear.frame(width: 16, height: 16)
-            }
+            // Room for the chevron, which sits above the drag overlay.
+            Color.clear.frame(width: 16, height: 16)
         }
         .padding(.horizontal, 6)
         .padding(.vertical, 3)
@@ -1221,6 +1217,14 @@ private struct FolderEntryListItem: View {
                 onDoubleClick: onDoubleClick
             )
         )
+        // Above the drag overlay, which would otherwise swallow the click.
+        .overlay(alignment: .trailing) {
+            if entry.isDirectory {
+                InlineNavigateChevron(action: onNavigateInto)
+                    .frame(width: 16, height: 16)
+                    .padding(.trailing, 6)
+            }
+        }
         .onHover { hovering = $0 }
         .animation(.easeOut(duration: 0.15), value: hovering)
         .onAppear { loadThumbnail() }
@@ -1620,21 +1624,8 @@ private struct DocumentListItem: View {
                 .foregroundStyle(Color.white.opacity(isSelected ? 0.8 : 0.5))
                 .lineLimit(1)
 
-            ZStack {
-                if hovering {
-                    Button(action: onRemove) {
-                        Image(systemName: "xmark.circle.fill")
-                            .font(.system(size: 13))
-                            .foregroundStyle(Color.black.opacity(0.5), Color.white.opacity(0.95))
-                    }
-                    .buttonStyle(.plain)
-                } else if item.isDirectory {
-                    InlineNavigateChevron(action: onNavigateInto)
-                } else {
-                    Color.clear
-                }
-            }
-            .frame(width: 16, height: 16)
+            // Room for the row buttons, which sit above the drag overlay.
+            Color.clear.frame(width: item.isDirectory ? 36 : 16, height: 16)
         }
         .padding(.horizontal, 6)
         .padding(.vertical, 3)
@@ -1658,6 +1649,25 @@ private struct DocumentListItem: View {
                 }
             )
         )
+        // Above the drag overlay, which would otherwise swallow the clicks.
+        .overlay(alignment: .trailing) {
+            HStack(spacing: 4) {
+                if hovering {
+                    Button(action: onRemove) {
+                        Image(systemName: "xmark.circle.fill")
+                            .font(.system(size: 13))
+                            .foregroundStyle(Color.black.opacity(0.5), Color.white.opacity(0.95))
+                    }
+                    .buttonStyle(.plain)
+                    .frame(width: 16, height: 16)
+                }
+                if item.isDirectory {
+                    InlineNavigateChevron(action: onNavigateInto)
+                        .frame(width: 16, height: 16)
+                }
+            }
+            .padding(.trailing, 6)
+        }
         .overlay {
             ProgressOverlay(
                 progress: ocrService.progress[item.id]
@@ -1706,25 +1716,6 @@ private struct DocumentListItem: View {
                     .foregroundStyle(Color.white.opacity(0.7))
             }
         }
-    }
-}
-
-enum ShelfDragProvider {
-    static func make(for item: ShelfItem) -> NSItemProvider {
-        if let url = item.fileURL {
-            if FileManager.default.fileExists(atPath: url.path),
-               let provider = NSItemProvider(contentsOf: url) {
-                provider.suggestedName = url.lastPathComponent
-                return provider
-            }
-            let fallback = NSItemProvider(object: url as NSURL)
-            fallback.suggestedName = url.lastPathComponent
-            return fallback
-        }
-        if let text = item.textContent {
-            return NSItemProvider(object: text as NSString)
-        }
-        return NSItemProvider()
     }
 }
 

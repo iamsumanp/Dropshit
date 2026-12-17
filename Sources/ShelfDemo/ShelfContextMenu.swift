@@ -58,11 +58,7 @@ final class ShelfItemActions: NSObject {
     @objc func copyToPasteboard() {
         let pb = NSPasteboard.general
         pb.clearContents()
-        if let url = item.fileURL {
-            pb.writeObjects([url as NSURL])
-        } else if let text = item.textContent {
-            pb.writeObjects([text as NSString])
-        }
+        if let writer = item.pasteboardWriter { pb.writeObjects([writer]) }
     }
 
     @objc func share() {
@@ -81,8 +77,13 @@ final class ShelfItemActions: NSObject {
         let itemID = item.id
         let shelfRef = shelfID
         let snapshotItem = item
-        NSWorkspace.shared.recycle([url]) { [weak self] trashed, _ in
+        NSWorkspace.shared.recycle([url]) { [weak self] trashed, error in
             Task { @MainActor in
+                // Keep the row when the file couldn't be trashed.
+                guard !trashed.isEmpty else {
+                    Self.showFailureAlert(error?.localizedDescription)
+                    return
+                }
                 self?.manager?.captureTrashUndo(
                     items: [snapshotItem],
                     trashedURLs: trashed,
@@ -119,24 +120,23 @@ final class ShelfItemActions: NSObject {
 
         let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 280, height: 22))
         field.stringValue = current
-        // Pre-select the basename (stem) so typing replaces only the name and
-        // keeps the extension — matches Finder's rename behavior.
-        field.currentEditor()?.selectedRange = NSRange(location: 0, length: current.count)
         alert.accessoryView = field
-        // Window must exist for makeFirstResponder; defer the focus request to
-        // the next runloop tick.
+        // Pre-select the basename (stem) so typing replaces only the name and
+        // keeps the extension — matches Finder's rename behavior. The window
+        // must exist for makeFirstResponder, so wait for the next tick.
         DispatchQueue.main.async {
             alert.window.makeFirstResponder(field)
             if let editor = field.currentEditor() {
-                let stem = (current as NSString).deletingPathExtension
-                editor.selectedRange = NSRange(location: 0, length: stem.count)
+                let stem = (current as NSString).deletingPathExtension as NSString
+                editor.selectedRange = NSRange(location: 0, length: stem.length)
             }
         }
 
         let response = alert.runModal()
         guard response == .alertFirstButtonReturn else { return nil }
         let trimmed = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-        return trimmed.isEmpty ? nil : trimmed
+        // "/" would move the file to another folder; Finder maps it to ":".
+        return trimmed.isEmpty ? nil : trimmed.replacingOccurrences(of: "/", with: ":")
     }
 
     @MainActor
@@ -260,10 +260,10 @@ final class ShelfItemActions: NSObject {
     }
 
     @MainActor
-    private static func showFailureAlert() {
+    private static func showFailureAlert(_ detail: String? = nil) {
         let alert = NSAlert()
         alert.messageText = L("Action Failed")
-        alert.informativeText = L("alert.action-failed.body")
+        alert.informativeText = detail ?? L("alert.action-failed.body")
         alert.alertStyle = .warning
         alert.addButton(withTitle: L("OK"))
         alert.runModal()
@@ -285,6 +285,7 @@ enum ShelfContextMenu {
         ocrService: OCRService?
     ) -> NSMenu {
         let menu = ShelfMenu()
+        menu.autoenablesItems = false  // honor the isEnabled values set below
         let actions = ShelfItemActions(
             item: item,
             selectedItems: selectedItems,
@@ -438,6 +439,7 @@ enum ShelfContextMenu {
         isImage: Bool
     ) -> NSMenu {
         let menu = NSMenu()
+        menu.autoenablesItems = false
 
         if let submenu = ConversionMenu.makeSubmenu(
             items: actions.selectedItems,
@@ -460,16 +462,14 @@ enum ShelfContextMenu {
             menu.addItem(entry)
         }
 
-        let appendedOCR = OCRMenu.appendItems(
+        // No separator — same logical group as Convert to ▶.
+        OCRMenu.appendItems(
             to: menu,
             items: actions.selectedItems,
             target: actions,
             makeSearchableSelector: #selector(ShelfItemActions.makeSearchable(_:)),
             extractTextSelector: #selector(ShelfItemActions.extractText(_:))
         )
-        if appendedOCR > 0 {
-            // No separator — sits in the same logical group as Convert to ▶.
-        }
 
         if isImage {
             menu.addItem(sectionHeader(L("Image Actions")))

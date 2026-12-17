@@ -36,11 +36,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var pendingShelfID: UUID?
     private var itemCountOnShakeOpen: Int = 0
 
-    // Shelves created via shake auto-close when emptied; menu-created shelves don't.
+    // Shelves created via shake close if nothing is dropped; menu-created ones don't.
     private var ephemeralShelfIDs: Set<UUID> = []
-    private var emptyCloseTimers: [UUID: Timer] = [:]
     private var shelvesCancellable: AnyCancellable?
-    private let emptyCloseGrace: TimeInterval = 1.2
 
     // Conversion service — owns all in-progress format conversions.
     private let conversionService = ConversionService()
@@ -216,7 +214,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         shelvesCancellable = manager.$shelves
             .sink { [weak self] shelves in
-                self?.reconcileEmptyEphemeralShelves(shelves)
+                self?.forgetRemovedShelves(shelves)
                 self?.checkAutoPark(shelves)
             }
 
@@ -294,7 +292,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             panels[shelfID]?.orderOut(nil)
             panels.removeValue(forKey: shelfID)
             ephemeralShelfIDs.remove(shelfID)
-            emptyCloseTimers.removeValue(forKey: shelfID)?.invalidate()
         }
         if manager.shelves.isEmpty {
             _ = manager.createShelf()
@@ -311,7 +308,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     // MARK: - Status menu
 
     nonisolated func menuNeedsUpdate(_ menu: NSMenu) {
-        Task { @MainActor in
+        // Must finish before returning: AppKit shows the menu right after this.
+        MainActor.assumeIsolated {
             self.rebuildStatusMenu(menu)
         }
     }
@@ -629,7 +627,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             panels.removeValue(forKey: shelf.id)
             manager.removeShelf(id: shelf.id)
             ephemeralShelfIDs.remove(shelf.id)
-            emptyCloseTimers.removeValue(forKey: shelf.id)?.invalidate()
         }
         if manager.shelves.isEmpty {
             _ = manager.createShelf()
@@ -671,7 +668,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     self.manager.removeShelf(id: shelfID)
                     self.panels.removeValue(forKey: shelfID)
                     self.ephemeralShelfIDs.remove(shelfID)
-                    self.emptyCloseTimers.removeValue(forKey: shelfID)?.invalidate()
                 }
                 self.pendingShelfID = nil
             }
@@ -690,42 +686,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
-    // MARK: - Auto-close on empty
+    // MARK: - Shelf tracking
 
-    private func reconcileEmptyEphemeralShelves(_ shelves: [Shelf]) {
+    private func forgetRemovedShelves(_ shelves: [Shelf]) {
         let existingIDs = Set(shelves.map { $0.id })
 
         // Drop tracking for shelves that no longer exist.
         ephemeralShelfIDs.formIntersection(existingIDs)
         dockedShelfIDs.formIntersection(existingIDs)
         preDockFrames = preDockFrames.filter { existingIDs.contains($0.key) }
-        // Auto-close on empty was disabled — the panel stays open until the
-        // user dismisses it explicitly via the X button. Tear down any
-        // lingering timers regardless of shelf liveness.
-        for (_, timer) in emptyCloseTimers { timer.invalidate() }
-        emptyCloseTimers.removeAll()
-    }
-
-    private func scheduleEmptyClose(for shelfID: UUID) {
-        guard emptyCloseTimers[shelfID] == nil else { return }
-        guard let panel = panels[shelfID], panel.isVisible else { return }
-
-        let timer = Timer.scheduledTimer(withTimeInterval: emptyCloseGrace, repeats: false) { [weak self] _ in
-            Task { @MainActor [weak self] in
-                self?.fireEmptyClose(for: shelfID)
-            }
-        }
-        emptyCloseTimers[shelfID] = timer
-    }
-
-    private func fireEmptyClose(for shelfID: UUID) {
-        emptyCloseTimers.removeValue(forKey: shelfID)?.invalidate()
-        guard ephemeralShelfIDs.contains(shelfID) else { return }
-        guard manager.items(of: shelfID).isEmpty else { return }
-        panels[shelfID]?.orderOut(nil)
-        panels.removeValue(forKey: shelfID)
-        ephemeralShelfIDs.remove(shelfID)
-        manager.removeShelf(id: shelfID)
     }
 
     private func disarmShakeReleaseWatcher() {
@@ -771,7 +740,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if manager.items(of: shelfID).isEmpty {
             panels.removeValue(forKey: shelfID)
             ephemeralShelfIDs.remove(shelfID)
-            emptyCloseTimers.removeValue(forKey: shelfID)?.invalidate()
             manager.removeShelf(id: shelfID)
         }
     }
@@ -798,6 +766,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if expanded { expandedShelfIDs.insert(shelfID) } else { expandedShelfIDs.remove(shelfID) }
 
         let newSize = expanded ? expandedSize(for: shelfID) : collapsedSize
+
+        // A docked shelf can still be told to collapse (outside click, last
+        // item removed). Keep the tab as it is and apply the size on undock.
+        if dockedShelfIDs.contains(shelfID) {
+            if let saved = preDockFrames[shelfID] {
+                preDockFrames[shelfID] = NSRect(
+                    x: saved.midX - newSize.width / 2, y: saved.maxY - newSize.height,
+                    width: newSize.width, height: newSize.height
+                )
+            }
+            return
+        }
 
         let currentFrame = panel.frame
         let topY = currentFrame.maxY
@@ -923,7 +903,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             ctx.allowsImplicitAnimation = true
             panel.animator().setFrame(frame, display: true)
         }, completionHandler: { [weak self] in
-            self?.suppressMoveCheck = false
+            MainActor.assumeIsolated { self?.suppressMoveCheck = false }
         })
     }
 
@@ -993,7 +973,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             ctx.allowsImplicitAnimation = true
             panel.animator().setFrame(frame, display: true)
         }, completionHandler: { [weak self] in
-            self?.suppressMoveCheck = false
+            MainActor.assumeIsolated { self?.suppressMoveCheck = false }
         })
     }
 
@@ -1214,6 +1194,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     func applicationWillTerminate(_ notification: Notification) {
         conversionService.cancelAll()
         ocrService.cancelAll()
+        manager.saveNow()
     }
 
     // MARK: - Paste shortcut
