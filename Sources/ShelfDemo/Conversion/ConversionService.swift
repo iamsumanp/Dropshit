@@ -29,6 +29,7 @@ final class ConversionService: ObservableObject {
 
     private var queue: [QueuedTask] = []
     private var inFlight: QueuedTask?
+    private var inFlightCancelled = false
     private var inFlightVideoHandle: VideoConverter.Handle?
     private let workQueue = DispatchQueue(
         label: "shelfdemo.conversion.work", qos: .userInitiated
@@ -53,9 +54,10 @@ final class ConversionService: ObservableObject {
     func cancel(itemID: UUID) {
         queue.removeAll { $0.itemID == itemID }
         if inFlight?.itemID == itemID {
+            // Image tasks are synchronous and can't be interrupted; `finish`
+            // discards their output instead.
+            inFlightCancelled = true
             inFlightVideoHandle?.cancel()
-            // Image tasks are synchronous and cannot be interrupted; they
-            // complete and just emit a noop result.
         }
         progress.removeValue(forKey: itemID)
     }
@@ -73,22 +75,25 @@ final class ConversionService: ObservableObject {
         guard inFlight == nil, !queue.isEmpty else { return }
         let task = queue.removeFirst()
         inFlight = task
+        inFlightCancelled = false
 
         if task.target == .mp4 {
             inFlightVideoHandle = VideoConverter.convertToMP4(
                 source: task.source,
                 progress: { [weak self] p in
-                    guard let self else { return }
+                    // Absent → cancelled; don't bring the overlay back.
+                    guard let self, self.progress[task.itemID] != nil else { return }
                     self.progress[task.itemID] = p
                 },
                 completion: { [weak self] result in
-                    self?.finish(task: task, result: result)
+                    // VideoConverter reports early failures synchronously.
+                    // Finishing inline would start the next task and then
+                    // overwrite its handle with this call's nil result.
+                    Task { @MainActor in
+                        self?.finish(task: task, result: result)
+                    }
                 }
             )
-            if inFlightVideoHandle == nil {
-                // VideoConverter already invoked completion synchronously.
-                // Nothing else to do.
-            }
         } else {
             workQueue.async { [weak self] in
                 let result: Result<URL, ConversionError>
@@ -115,11 +120,19 @@ final class ConversionService: ObservableObject {
         task: QueuedTask,
         result: Result<URL, ConversionError>
     ) {
-        progress.removeValue(forKey: task.itemID)
+        // The item may have been cancelled and queued again in the meantime.
+        if !queue.contains(where: { $0.itemID == task.itemID }) {
+            progress.removeValue(forKey: task.itemID)
+        }
+        let wasCancelled = inFlightCancelled
         inFlight = nil
+        inFlightCancelled = false
         inFlightVideoHandle = nil
 
         switch result {
+        case .success(let url) where wasCancelled:
+            try? FileManager.default.removeItem(at: url)
+            failed.send(.cancelled)
         case .success(let url):
             completed.send((url, task.shelfID))
         case .failure(let err):

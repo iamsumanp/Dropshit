@@ -23,7 +23,7 @@ enum ImageActions {
     static func compress(url: URL, quality: Double) -> URL? {
         guard
             let source = CGImageSourceCreateWithURL(url as CFURL, nil),
-            let image = CGImageSourceCreateImageAtIndex(source, 0, nil)
+            let image = UprightImage.load(from: source)
         else { return nil }
 
         let stem = url.deletingPathExtension().lastPathComponent + " (compressed)"
@@ -41,7 +41,7 @@ enum ImageActions {
     static func removeMetadata(url: URL) -> URL? {
         guard
             let source = CGImageSourceCreateWithURL(url as CFURL, nil),
-            let image = CGImageSourceCreateImageAtIndex(source, 0, nil)
+            let image = UprightImage.load(from: source)
         else { return nil }
         let type = CGImageSourceGetType(source) ?? (UTType.png.identifier as CFString)
         let dest = uniqueURL(basedOn: url, suffix: " (no metadata)")

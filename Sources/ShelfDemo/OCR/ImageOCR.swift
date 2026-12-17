@@ -9,7 +9,7 @@ enum ImageOCR {
             throw OCRError.sourceMissing
         }
         guard let imageSource = CGImageSourceCreateWithURL(source as CFURL, nil),
-              let cgImage = CGImageSourceCreateImageAtIndex(imageSource, 0, nil)
+              let cgImage = UprightImage.load(from: imageSource)
         else {
             throw OCRError.sourceUnreadable
         }

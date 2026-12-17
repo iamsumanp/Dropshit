@@ -73,14 +73,13 @@ final class ImageConverterTests: XCTestCase {
     }
 
     func test_destination_falls_back_to_cache_when_dir_unwritable() throws {
-        // Make the parent dir read-only so the sibling write fails with EACCES.
         let lockedDir = tempDir.appendingPathComponent("locked")
         try FileManager.default.createDirectory(
             at: lockedDir, withIntermediateDirectories: true
         )
         let src = lockedDir.appendingPathComponent("input.png")
-        try Data().write(to: src)
-        // Now make src writable but the parent dir read-only.
+        try FileManager.default.copyItem(at: makeSyntheticPNG(named: "real"), to: src)
+        // Read-only parent dir → the sibling write fails with EACCES.
         try FileManager.default.setAttributes(
             [.posixPermissions: 0o555], ofItemAtPath: lockedDir.path
         )
@@ -89,20 +88,9 @@ final class ImageConverterTests: XCTestCase {
                 [.posixPermissions: 0o755], ofItemAtPath: lockedDir.path
             )
         }
-        // Re-write src as a real PNG (the empty data above isn't decodable).
-        let realPNG = try makeSyntheticPNG(named: "real")
-        try? FileManager.default.removeItem(at: src)
-        // We can't write into the locked dir — but can put the source there
-        // by relaxing permissions briefly:
-        try FileManager.default.setAttributes(
-            [.posixPermissions: 0o755], ofItemAtPath: lockedDir.path
-        )
-        try FileManager.default.copyItem(at: realPNG, to: src)
-        try FileManager.default.setAttributes(
-            [.posixPermissions: 0o555], ofItemAtPath: lockedDir.path
-        )
 
         let result = try ImageConverter.convert(source: src, target: .jpeg)
+        defer { try? FileManager.default.removeItem(at: result) }
         XCTAssertTrue(
             result.path.contains("Caches/Dropshit/Converted"),
             "Expected fallback dir, got \(result.path)"
