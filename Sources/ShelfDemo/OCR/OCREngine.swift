@@ -10,34 +10,22 @@ struct RecognizedLine: Equatable, Sendable {
     let boundingBox: CGRect
 }
 
-/// Pure async Vision wrapper. Designed to be called off the main thread.
+/// Vision wrapper. `async` so callers on the main actor hop off it.
 enum OCREngine {
     static func recognize(image: CGImage) async throws -> [RecognizedLine] {
-        try await withCheckedThrowingContinuation { continuation in
-            let request = VNRecognizeTextRequest { request, error in
-                if let error {
-                    continuation.resume(throwing: error)
-                    return
-                }
-                let observations = (request.results as? [VNRecognizedTextObservation]) ?? []
-                let lines = observations.compactMap { obs -> RecognizedLine? in
-                    guard let candidate = obs.topCandidates(1).first else { return nil }
-                    return RecognizedLine(
-                        text: candidate.string,
-                        boundingBox: obs.boundingBox
-                    )
-                }
-                continuation.resume(returning: lines)
-            }
-            request.recognitionLevel = .accurate
-            request.usesLanguageCorrection = true
-            request.automaticallyDetectsLanguage = true
+        let request = VNRecognizeTextRequest()
+        request.recognitionLevel = .accurate
+        request.usesLanguageCorrection = true
+        request.automaticallyDetectsLanguage = true
 
-            let handler = VNImageRequestHandler(cgImage: image, options: [:])
-            do {
-                try handler.perform([request])
-            } catch {
-                continuation.resume(throwing: error)
+        // `perform` is synchronous. Reading `results` afterwards, rather than
+        // resuming a continuation from the completion handler, avoids the
+        // crash when Vision reports one failure through both paths.
+        try VNImageRequestHandler(cgImage: image, options: [:]).perform([request])
+
+        return (request.results ?? []).compactMap { observation in
+            observation.topCandidates(1).first.map {
+                RecognizedLine(text: $0.string, boundingBox: observation.boundingBox)
             }
         }
     }

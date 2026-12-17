@@ -169,3 +169,4 @@
 "undo.clear-shelf" = "Cofnij wyczyszczenie półki";
 "undo.move-to-trash" = "Cofnij przeniesienie do Kosza";
 "undo.move-to-trash-count" = "Cofnij przeniesienie do Kosza (%lld)";
+"settings.updates.unavailable" = "Ta wersja nie obsługuje automatycznych aktualizacji. Nowe wersje pobieraj ręcznie.";

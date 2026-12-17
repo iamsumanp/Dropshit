@@ -295,25 +295,6 @@ private struct ThumbnailView: View {
     }
 }
 
-private struct EmptyStackPreview: View {
-    let namespace: Namespace.ID
-
-    var body: some View {
-        VStack(spacing: 6) {
-            Image(systemName: "tray")
-                .font(.system(size: 22, weight: .regular))
-                .foregroundStyle(Color.white.opacity(0.38))
-            Text(L("Drop or shake here"))
-                .font(.system(size: 11))
-                .foregroundStyle(Color.white.opacity(0.45))
-                .multilineTextAlignment(.center)
-        }
-        .padding(.horizontal, 8)
-        .frame(width: 92, height: 118)
-        .matchedGeometryEffect(id: ShelfMatchedGeometry.card, in: namespace)
-    }
-}
-
 struct CircularIconButton: View {
     let systemName: String
     let action: () -> Void

@@ -168,3 +168,4 @@
 "undo.clear-shelf" = "シェルフのクリアを取り消す";
 "undo.move-to-trash" = "ゴミ箱への移動を取り消す";
 "undo.move-to-trash-count" = "ゴミ箱への移動を取り消す (%lld)";
+"settings.updates.unavailable" = "このビルドには自動アップデート機能が含まれていません。新しいバージョンは手動でダウンロードしてください。";

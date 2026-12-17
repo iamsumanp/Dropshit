@@ -168,3 +168,4 @@
 "undo.clear-shelf" = "撤销清空搁架";
 "undo.move-to-trash" = "撤销移到废纸篓";
 "undo.move-to-trash-count" = "撤销移到废纸篓 (%lld)";
+"settings.updates.unavailable" = "此版本不包含自动更新功能。请手动下载新版本。";

@@ -168,3 +168,4 @@
 "undo.clear-shelf" = "Regal-Leerung widerrufen";
 "undo.move-to-trash" = "Verschieben in Papierkorb widerrufen";
 "undo.move-to-trash-count" = "Verschieben in Papierkorb widerrufen (%lld)";
+"settings.updates.unavailable" = "Diese Version enthält keine automatischen Updates. Lade neue Versionen manuell herunter.";

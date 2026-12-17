@@ -14,10 +14,12 @@ final class UpdateControllerTests: XCTestCase {
         super.tearDown()
     }
 
+    @MainActor
     func test_default_is_enabled_when_no_value_set() {
         XCTAssertTrue(UpdateController.automaticallyChecksForUpdates)
     }
 
+    @MainActor
     func test_setter_writes_userdefaults() {
         UpdateController.automaticallyChecksForUpdates = false
         XCTAssertEqual(
@@ -31,6 +33,7 @@ final class UpdateControllerTests: XCTestCase {
         )
     }
 
+    @MainActor
     func test_getter_reflects_userdefaults() {
         UserDefaults.standard.set(false, forKey: key)
         XCTAssertFalse(UpdateController.automaticallyChecksForUpdates)

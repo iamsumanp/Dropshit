@@ -82,11 +82,13 @@ enum PDFOCR {
             progress(Double(i + 1) / Double(pageCount))
         }
 
-        let joined = joinedPageText(pageTexts)
-        guard !joined.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+        // Check the pages, not the joined text — that always has page markers.
+        guard pageTexts.contains(where: {
+            !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        }) else {
             throw OCRError.noTextFound
         }
-        return joined
+        return joinedPageText(pageTexts)
     }
 
     /// Rebuild a searchable copy of `source` next to it as
@@ -131,8 +133,10 @@ enum PDFOCR {
             }
             guard let page = pdf.page(at: i),
                   let pageImage = renderPageImage(page) else {
-                progress(Double(i + 1) / Double(pageCount))
-                continue
+                // Skipping it would produce a copy that silently lacks a page.
+                writeContext.closePDF()
+                try? FileManager.default.removeItem(at: tempURL)
+                throw OCRError.sourceUnreadable
             }
 
             let pageBounds = page.bounds(for: .mediaBox)
@@ -145,12 +149,18 @@ enum PDFOCR {
                 throw OCRError.recognitionFailed(reason: error.localizedDescription)
             }
 
-            try drawSearchablePage(
-                into: writeContext,
-                pageBounds: pageBounds,
-                pageImage: pageImage,
-                lines: lines
-            )
+            do {
+                try drawSearchablePage(
+                    into: writeContext,
+                    pageBounds: pageBounds,
+                    pageImage: pageImage,
+                    lines: lines
+                )
+            } catch {
+                writeContext.closePDF()
+                try? FileManager.default.removeItem(at: tempURL)
+                throw error
+            }
 
             progress(Double(i + 1) / Double(pageCount))
         }
@@ -217,8 +227,8 @@ enum PDFOCR {
             // Vision's boundingBox is normalized + bottom-left origin —
             // exactly the convention CGContext uses, so scale directly.
             let lineRect = CGRect(
-                x: line.boundingBox.minX * pageBounds.width,
-                y: line.boundingBox.minY * pageBounds.height,
+                x: pageBounds.minX + line.boundingBox.minX * pageBounds.width,
+                y: pageBounds.minY + line.boundingBox.minY * pageBounds.height,
                 width: line.boundingBox.width * pageBounds.width,
                 height: line.boundingBox.height * pageBounds.height
             )
