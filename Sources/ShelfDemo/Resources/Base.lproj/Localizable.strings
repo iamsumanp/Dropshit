@@ -165,3 +165,8 @@
 "undo.clear-shelf" = "Undo Clear Shelf";
 "undo.move-to-trash" = "Undo Move to Trash";
 "undo.move-to-trash-count" = "Undo Move to Trash (%lld)";
+
+"Updates" = "Updates";
+"Automatically check for updates" = "Automatically check for updates";
+"settings.updates.description" = "Dropshit checks for new releases in the background once a day. New versions are downloaded, verified, and installed when you click \"Install and Relaunch\".";
+"Check for Updates…" = "Check for Updates…";

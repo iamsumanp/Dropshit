@@ -68,7 +68,7 @@ cd Dropshit
 # Run for development:
 swift run ShelfDemo
 
-# Build a signed .app and .dmg for distribution:
+# Build an ad-hoc signed .app and .dmg (universal: Apple silicon + Intel):
 bash scripts/build-dmg.sh
 # → produces dist/Dropshit.app and Dropshit.dmg in the repo root
 ```
@@ -80,6 +80,8 @@ gh release create v1.2 Dropshit.dmg \
   --title "Dropshit v1.2" \
   --notes "What changed in this release…"
 ```
+
+Without a Sparkle public key (see below) the build simply has auto-update turned off. Set `VERSION=x.y.z` to override the version number, or `ARCHS=arm64` to build for one architecture.
 
 `scripts/build-dmg.sh` regenerates the app icon (`scripts/make-icon.swift`), builds in release mode, embeds Sparkle.framework, ad-hoc signs the bundle inner-out, and packages a DMG with an `/Applications` symlink for drag-install.
 
