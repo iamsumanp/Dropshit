@@ -160,46 +160,7 @@ private final class ShelfActionTargets: NSObject {
         guard !renamable.isEmpty else { return }
         guard let pattern = Self.promptBatchRename() else { return }
 
-        // Files we're about to rename away — don't treat them as collisions.
-        let sourcePaths = Set(renamable.map { $0.1.standardizedFileURL.path })
-        var plannedPaths: Set<String> = []
-        var plan: [(id: UUID, target: URL)] = []
-
-        for (i, pair) in renamable.enumerated() {
-            let number = i + 1
-            let url = pair.1
-            let ext = url.pathExtension
-            let dir = url.deletingLastPathComponent()
-
-            // Only insert a number when the pattern asks for it.
-            let baseName = pattern.contains("#")
-                ? pattern.replacingOccurrences(of: "#", with: "\(number)")
-                : pattern
-
-            var target = dir.appendingPathComponent(baseName)
-            if !ext.isEmpty { target.appendPathExtension(ext) }
-
-            // Disambiguate only when the intended name really collides.
-            var n = 2
-            while target.standardizedFileURL.path != url.standardizedFileURL.path {
-                let key = target.standardizedFileURL.path
-                let existsOnDisk = FileManager.default.fileExists(atPath: target.path)
-                    && !sourcePaths.contains(key)
-                if !plannedPaths.contains(key) && !existsOnDisk { break }
-                var cand = dir.appendingPathComponent("\(baseName) \(n)")
-                if !ext.isEmpty { cand.appendPathExtension(ext) }
-                target = cand
-                n += 1
-            }
-
-            plannedPaths.insert(target.standardizedFileURL.path)
-            guard target.standardizedFileURL.path != url.standardizedFileURL.path else {
-                continue
-            }
-
-            plan.append((pair.0, target))
-        }
-
+        let plan = BatchRenamePlan.make(for: renamable, pattern: pattern)
         let (renamedCount, failures) = manager.renameItems(plan, in: shelfID)
         if !failures.isEmpty {
             let alert = NSAlert()
