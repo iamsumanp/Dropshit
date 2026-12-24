@@ -224,15 +224,87 @@ final class ShelfManagerTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: unused.path))
     }
 
-    func test_launch_keeps_saved_files_when_the_store_is_unreadable() throws {
+    /// Launches twice with a quit in between: the first launch saves an empty
+    /// shelf, so the second one sees a readable store that uses no files.
+    private func relaunchTwice(in dir: URL) {
+        let (first, _) = makeManager(in: dir)
+        first.saveNow()
+        _ = makeManager(in: dir)
+    }
+
+    private func fileNames(under dir: URL) -> Set<String> {
+        let files = FileManager.default.enumerator(at: dir, includingPropertiesForKeys: nil)
+        return Set((files?.allObjects as? [URL] ?? []).map(\.lastPathComponent))
+    }
+
+    func test_saved_files_and_store_survive_relaunches_after_an_unreadable_store() throws {
         let dir = try makeTempDir()
         let storeURL = dir.appendingPathComponent("store.json")
-        let image = try ShelfStore(storeURL: storeURL).saveImage(try makePNG(), named: "a.png")
+        _ = try ShelfStore(storeURL: storeURL).saveImage(try makePNG(), named: "a.png")
         try Data("not json".utf8).write(to: storeURL)
+
+        relaunchTwice(in: dir)
+
+        XCTAssertTrue(fileNames(under: dir).contains("a.png"))
+        let stores = (FileManager.default.enumerator(at: dir, includingPropertiesForKeys: nil)?
+            .allObjects as? [URL] ?? []).filter { $0.lastPathComponent == "store.json" }
+        XCTAssertTrue(stores.contains { (try? String(contentsOf: $0, encoding: .utf8)) == "not json" })
+    }
+
+    func test_saved_files_survive_relaunches_after_the_store_goes_missing() throws {
+        let dir = try makeTempDir()
+        let store = ShelfStore(storeURL: dir.appendingPathComponent("store.json"))
+        _ = try store.saveImage(try makePNG(), named: "a.png")
+
+        relaunchTwice(in: dir)
+
+        XCTAssertTrue(fileNames(under: dir).contains("a.png"))
+    }
+
+    func test_first_launch_sets_nothing_aside() throws {
+        let dir = try makeTempDir()
+        _ = makeManager(in: dir)
+        XCTAssertEqual(fileNames(under: dir), [])
+    }
+
+    func test_launch_keeps_files_inside_a_folder_on_a_shelf() throws {
+        let dir = try makeTempDir()
+        let store = ShelfStore(storeURL: dir.appendingPathComponent("store.json"))
+        let image = try store.saveImage(try makePNG(), named: "a.png")
+        write([Shelf(items: [
+            ShelfItem(type: .file, fileURL: store.filesDirectory, isDirectory: true),
+        ])], in: dir)
 
         _ = makeManager(in: dir)
 
         XCTAssertTrue(FileManager.default.fileExists(atPath: image.path))
+    }
+
+    func test_expired_shelf_keeps_files_related_to_another_shelfs_folder() throws {
+        // Either side can be the folder: the expired item or the live one.
+        for expiredIsFolder in [true, false] {
+            let dir = try makeTempDir()
+            let store = ShelfStore(storeURL: dir.appendingPathComponent("store.json"))
+            let folder = try store.makeDropDirectory()
+            let file = try makeFile("photo.png", in: folder)
+            let old = Date(timeIntervalSinceNow: -30 * 86_400)
+            let expired = expiredIsFolder ? folder : file
+            let live = expiredIsFolder ? file : folder
+            write([
+                Shelf(items: [ShelfItem(
+                    type: .file, fileURL: expired, createdAt: old, isDirectory: expiredIsFolder
+                )], createdAt: old),
+                Shelf(items: [ShelfItem(type: .file, fileURL: live, isDirectory: !expiredIsFolder)]),
+            ], in: dir)
+            let (manager, _) = makeManager(in: dir)
+
+            XCTAssertEqual(manager.pruneShelves(olderThanDays: 10).count, 1)
+
+            XCTAssertTrue(
+                FileManager.default.fileExists(atPath: file.path),
+                "expired item is the \(expiredIsFolder ? "folder" : "file")"
+            )
+        }
     }
 
     func test_expired_shelf_keeps_a_file_another_shelf_uses() throws {

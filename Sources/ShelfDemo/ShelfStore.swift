@@ -89,8 +89,37 @@ final class ShelfStore {
         )) ?? []
         for entry in entries {
             let path = entry.standardizedFileURL.path
-            guard !used.contains(where: { $0 == path || $0.hasPrefix(path + "/") }) else { continue }
+            guard !used.contains(where: { Self.overlaps($0, path) }) else { continue }
             try? fm.removeItem(at: entry)
+        }
+    }
+
+    /// True when both paths are the same or one is a folder containing the
+    /// other, so deleting either would affect both.
+    static func overlaps(_ a: String, _ b: String) -> Bool {
+        a == b || a.hasPrefix(b + "/") || b.hasPrefix(a + "/")
+    }
+
+    /// Moves an unreadable store and the saved files into a folder of their
+    /// own. Left in place, the store would be overwritten by the next save, and
+    /// the launch after that would delete the files as unused.
+    private func setAsideForRecovery() {
+        let fm = FileManager.default
+        let savedFiles = (try? fm.contentsOfDirectory(atPath: filesDirectory.path)) ?? []
+        var leftovers = savedFiles.isEmpty ? [] : [filesDirectory]
+        if fm.fileExists(atPath: storeURL.path) { leftovers.append(storeURL) }
+        guard !leftovers.isEmpty else { return }
+
+        let recovered = storeURL.deletingLastPathComponent()
+            .appendingPathComponent("Recovered-\(UUID().uuidString)", isDirectory: true)
+        do {
+            try fm.createDirectory(at: recovered, withIntermediateDirectories: true)
+            for url in leftovers {
+                try fm.moveItem(at: url, to: recovered.appendingPathComponent(url.lastPathComponent))
+            }
+            NSLog("Shelf: the saved shelves could not be read; kept them in \(recovered.path)")
+        } catch {
+            NSLog("Shelf: failed to set aside the unreadable store: \(error)")
         }
     }
 
@@ -146,10 +175,10 @@ final class ShelfStore {
     // MARK: - Load
 
     func load() -> ShelfStoreContents {
-        guard let data = try? Data(contentsOf: storeURL) else {
-            return ShelfStoreContents(shelves: [], currentShelfID: nil)
-        }
-        guard let payload = try? JSONDecoder().decode(PersistedStore.self, from: data) else {
+        guard let data = try? Data(contentsOf: storeURL),
+              let payload = try? JSONDecoder().decode(PersistedStore.self, from: data)
+        else {
+            setAsideForRecovery()
             return ShelfStoreContents(shelves: [], currentShelfID: nil)
         }
 

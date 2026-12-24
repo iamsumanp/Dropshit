@@ -163,8 +163,8 @@ final class ShelfManager: ObservableObject {
     /// to shelf createdAt) is older than `days`. For each removed shelf, files
     /// that the shelf owns (i.e. live in the store's files folder or our
     /// temporary directory) are also deleted from disk, unless another shelf
-    /// still uses them; files originally from Finder or anywhere else are left
-    /// untouched.
+    /// still uses them, something inside them, or a folder they are in; files
+    /// originally from Finder or anywhere else are left untouched.
     /// Returns the IDs of the shelves that were pruned so callers can close
     /// any associated UI.
     @discardableResult
@@ -183,15 +183,16 @@ final class ShelfManager: ObservableObject {
         guard !expired.isEmpty else { return [] }
 
         let ids = expired.map(\.id)
-        let stillUsed = Set(shelves.filter { !ids.contains($0.id) }
+        let stillUsed = shelves.filter { !ids.contains($0.id) }
             .flatMap(\.items)
-            .compactMap { $0.fileURL?.standardizedFileURL.path })
+            .compactMap { $0.fileURL?.standardizedFileURL.path }
         for shelf in expired {
             for item in shelf.items {
                 guard let url = item.fileURL else { continue }
                 let path = url.standardizedFileURL.path
                 guard ownedPaths.contains(where: path.hasPrefix),
-                      !stillUsed.contains(path) else { continue }
+                      !stillUsed.contains(where: { ShelfStore.overlaps($0, path) })
+                else { continue }
                 try? FileManager.default.removeItem(at: url)
             }
         }
