@@ -273,6 +273,54 @@ final class ShelfManagerTests: XCTestCase {
         XCTAssertTrue(fileNames(under: dir).contains("a.png"))
     }
 
+    /// Leaves a store whose only item is `image`, with a bookmark that can't be read.
+    private func writeStoreWithBrokenBookmark(to image: URL, in dir: URL) throws -> UUID {
+        let shelf = Shelf(items: [ShelfItem(type: .image, fileURL: image)])
+        write([shelf], in: dir)
+        let storeURL = dir.appendingPathComponent("store.json")
+        var json = try XCTUnwrap(
+            JSONSerialization.jsonObject(with: Data(contentsOf: storeURL)) as? [String: Any]
+        )
+        var shelves = try XCTUnwrap(json["shelves"] as? [[String: Any]])
+        var items = try XCTUnwrap(shelves[0]["items"] as? [[String: Any]])
+        items[0]["bookmark"] = Data("broken".utf8).base64EncodedString()
+        shelves[0]["items"] = items
+        json["shelves"] = shelves
+        try JSONSerialization.data(withJSONObject: json).write(to: storeURL)
+        return shelf.id
+    }
+
+    func test_saved_file_stays_while_an_item_that_may_own_it_cannot_be_found() throws {
+        let dir = try makeTempDir()
+        let store = ShelfStore(storeURL: dir.appendingPathComponent("store.json"))
+        let image = try store.saveImage(try makePNG(), named: "a.png")
+        let shelfID = try writeStoreWithBrokenBookmark(to: image, in: dir)
+
+        relaunchTwice(in: dir)
+        relaunchTwice(in: dir)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: image.path))
+
+        // Closing the shelf gives the item up, so clean-up resumes.
+        let (manager, _) = makeManager(in: dir)
+        manager.removeShelf(id: shelfID)
+        manager.saveNow()
+        _ = makeManager(in: dir)
+        XCTAssertTrue(isInTrash("a.png", dir))
+    }
+
+    func test_a_missing_file_from_elsewhere_does_not_stop_cleanup() throws {
+        let dir = try makeTempDir()
+        let store = ShelfStore(storeURL: dir.appendingPathComponent("store.json"))
+        _ = try store.saveImage(try makePNG(), named: "unused.png")
+        let gone = try makeFile("gone.txt", in: dir)
+        write([Shelf(items: [ShelfItem(type: .file, fileURL: gone)])], in: dir)
+        try FileManager.default.removeItem(at: gone)
+
+        _ = makeManager(in: dir)
+
+        XCTAssertTrue(isInTrash("unused.png", dir))
+    }
+
     func test_first_launch_sets_nothing_aside() throws {
         let dir = try makeTempDir()
         _ = makeManager(in: dir)

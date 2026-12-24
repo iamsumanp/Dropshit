@@ -28,8 +28,8 @@ private struct PersistedStore: Codable {
 struct ShelfStoreContents {
     let shelves: [Shelf]
     let currentShelfID: UUID?
-    /// False when the store was missing or unreadable, or when an item's file
-    /// could not be found, so some files may belong to items we don't know of.
+    /// False when the store was missing or unreadable, or when an item that may
+    /// own a saved file could not be found, so not every file in use is known.
     var isComplete = false
 }
 
@@ -53,6 +53,10 @@ final class ShelfStore {
     let filesDirectory: URL
 
     private let trash: (URL) throws -> Void
+    /// Items that could not be found but may own a saved file, by shelf. They
+    /// are written back on every save, so their files stay safe until they are
+    /// found again or the shelf is closed.
+    private var unresolvedItems: [UUID: [PersistedShelfItem]] = [:]
 
     init(
         storeURL: URL = ShelfStore.defaultURL,
@@ -162,7 +166,7 @@ final class ShelfStore {
             PersistedShelf(
                 id: shelf.id,
                 createdAt: shelf.createdAt,
-                items: shelf.items.map(persist),
+                items: shelf.items.map(persist) + (unresolvedItems[shelf.id] ?? []),
                 name: shelf.name,
                 pinned: shelf.pinned ? true : nil,
                 accent: shelf.accent
@@ -206,7 +210,18 @@ final class ShelfStore {
 
     // MARK: - Load
 
+    /// Whether a bookmark that no longer resolves led into, or to a folder
+    /// around, the files folder. When its path can't be read, assume it did.
+    private func mayOwnSavedFile(_ bookmark: Data) -> Bool {
+        guard let path = URL.resourceValues(forKeys: [.pathKey], fromBookmarkData: bookmark)?.path
+        else { return true }
+        return Self.overlaps(
+            Self.comparablePath(URL(fileURLWithPath: path)), Self.comparablePath(filesDirectory)
+        )
+    }
+
     func load() -> ShelfStoreContents {
+        unresolvedItems = [:]
         guard let data = try? Data(contentsOf: storeURL),
               let payload = try? JSONDecoder().decode(PersistedStore.self, from: data)
         else {
@@ -216,7 +231,6 @@ final class ShelfStore {
 
         var resolvedShelves: [Shelf] = []
         var anyStale = false
-        var anyMissing = false
         let fm = FileManager.default
 
         for shelfRecord in payload.shelves {
@@ -249,8 +263,8 @@ final class ShelfStore {
                             isDirectory: isDir.boolValue
                         ))
                         if stale { anyStale = true }
-                    } else {
-                        anyMissing = true
+                    } else if mayOwnSavedFile(bookmark) {
+                        unresolvedItems[shelfRecord.id, default: []].append(record)
                     }
                 } else if let text = record.text {
                     // Re-stage a temp .txt so the loaded snippet has a backing
@@ -266,7 +280,7 @@ final class ShelfStore {
                         createdAt: record.createdAt
                     ))
                 } else {
-                    anyMissing = true
+                    unresolvedItems[shelfRecord.id, default: []].append(record)
                 }
             }
             resolvedShelves.append(Shelf(
@@ -282,7 +296,7 @@ final class ShelfStore {
         let contents = ShelfStoreContents(
             shelves: resolvedShelves,
             currentShelfID: payload.currentShelfID,
-            isComplete: !anyMissing
+            isComplete: unresolvedItems.isEmpty
         )
 
         if anyStale {
