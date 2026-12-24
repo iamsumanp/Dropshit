@@ -14,7 +14,14 @@ final class ShelfManagerTests: XCTestCase {
 
     private func makeManager(in dir: URL) -> (ShelfManager, UUID) {
         let manager = ShelfManager(
-            store: ShelfStore(storeURL: dir.appendingPathComponent("store.json"))
+            store: ShelfStore(storeURL: dir.appendingPathComponent("store.json")) { url in
+                // Never the real Trash.
+                let trash = dir.appendingPathComponent("Trash")
+                try FileManager.default.createDirectory(at: trash, withIntermediateDirectories: true)
+                try FileManager.default.moveItem(
+                    at: url, to: trash.appendingPathComponent(url.lastPathComponent)
+                )
+            }
         )
         return (manager, manager.shelves[0].id)
     }
@@ -183,6 +190,10 @@ final class ShelfManagerTests: XCTestCase {
         return try XCTUnwrap(rep.representation(using: .png, properties: [:]))
     }
 
+    private func isInTrash(_ name: String, _ dir: URL) -> Bool {
+        FileManager.default.fileExists(atPath: dir.appendingPathComponent("Trash/\(name)").path)
+    }
+
     private func write(_ shelves: [Shelf], in dir: URL) {
         ShelfStore(storeURL: dir.appendingPathComponent("store.json"))
             .save(shelves: shelves, currentShelfID: nil)
@@ -206,7 +217,7 @@ final class ShelfManagerTests: XCTestCase {
         XCTAssertTrue(FileManager.default.fileExists(atPath: url.path))
     }
 
-    func test_launch_removes_only_unused_saved_files() throws {
+    func test_launch_moves_only_unused_saved_files_to_the_trash() throws {
         let dir = try makeTempDir()
         let store = ShelfStore(storeURL: dir.appendingPathComponent("store.json"))
         let used = try store.saveImage(try makePNG(), named: "used.png")
@@ -222,6 +233,7 @@ final class ShelfManagerTests: XCTestCase {
         XCTAssertTrue(FileManager.default.fileExists(atPath: used.path))
         XCTAssertTrue(FileManager.default.fileExists(atPath: promised.path))
         XCTAssertFalse(FileManager.default.fileExists(atPath: unused.path))
+        XCTAssertTrue(isInTrash("unused.png", dir))
     }
 
     /// Launches twice with a quit in between: the first launch saves an empty
@@ -326,10 +338,96 @@ final class ShelfManagerTests: XCTestCase {
 
         XCTAssertTrue(FileManager.default.fileExists(atPath: shared.path))
         XCTAssertFalse(FileManager.default.fileExists(atPath: own.path))
+        XCTAssertTrue(isInTrash("own.png", dir))
     }
 
     func test_each_drop_gets_its_own_folder() throws {
         let store = ShelfStore(storeURL: try makeTempDir().appendingPathComponent("store.json"))
         XCTAssertNotEqual(try store.makeDropDirectory(), try store.makeDropDirectory())
+    }
+
+    func test_launch_deletes_empty_drop_folders() throws {
+        let dir = try makeTempDir()
+        let store = ShelfStore(storeURL: dir.appendingPathComponent("store.json"))
+        let folder = try store.makeDropDirectory()
+        write([Shelf()], in: dir)
+
+        _ = makeManager(in: dir)
+
+        XCTAssertFalse(FileManager.default.fileExists(atPath: folder.path))
+        XCTAssertFalse(isInTrash(folder.lastPathComponent, dir))
+    }
+
+    func test_unused_file_stays_when_it_cannot_be_trashed() throws {
+        let store = ShelfStore(storeURL: try makeTempDir().appendingPathComponent("store.json")) { _ in
+            throw CocoaError(.featureUnsupported)
+        }
+        let image = try store.saveImage(try makePNG(), named: "a.png")
+
+        store.removeUnusedFiles(keeping: [])
+
+        XCTAssertTrue(FileManager.default.fileExists(atPath: image.path))
+    }
+
+    /// The live shelf reaches the expired shelf's file by another spelling.
+    private func assertExpiryKeeps(
+        _ file: URL, in dir: URL, whenUsedAs live: URL, line: UInt = #line
+    ) throws {
+        let old = Date(timeIntervalSinceNow: -30 * 86_400)
+        write([Shelf(items: [ShelfItem(type: .file, fileURL: file, createdAt: old)], createdAt: old)], in: dir)
+        let (manager, _) = makeManager(in: dir)
+        let liveShelf = manager.createShelf()
+        manager.addItem(ShelfItem(type: .file, fileURL: live), to: liveShelf)
+
+        XCTAssertEqual(manager.pruneShelves(olderThanDays: 10).count, 1, line: line)
+
+        XCTAssertTrue(FileManager.default.fileExists(atPath: file.path), line: line)
+    }
+
+    func test_expired_shelf_keeps_a_file_used_through_a_link() throws {
+        let dir = try makeTempDir()
+        let store = ShelfStore(storeURL: dir.appendingPathComponent("store.json"))
+        let folder = try store.makeDropDirectory()
+        let file = try makeFile("photo.png", in: folder)
+        let link = dir.appendingPathComponent("link")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: folder)
+
+        try assertExpiryKeeps(file, in: dir, whenUsedAs: link.appendingPathComponent("photo.png"))
+    }
+
+    func test_expired_shelf_keeps_a_file_used_under_another_letter_case() throws {
+        let dir = try makeTempDir()
+        let store = ShelfStore(storeURL: dir.appendingPathComponent("store.json"))
+        let file = try store.saveImage(try makePNG(), named: "photo.png")
+
+        try assertExpiryKeeps(
+            file, in: dir, whenUsedAs: store.filesDirectory.appendingPathComponent("Photo.png")
+        )
+    }
+
+    func test_the_root_folder_contains_every_path() {
+        XCTAssertTrue(ShelfStore.overlaps("/", "/users/a.png"))
+        XCTAssertFalse(ShelfStore.overlaps("/users/a", "/users/ab"))
+    }
+
+    func test_saved_files_survive_when_their_folder_cannot_be_listed() throws {
+        let fm = FileManager.default
+        let dir = try makeTempDir()
+        let storeURL = dir.appendingPathComponent("store.json")
+        let store = ShelfStore(storeURL: storeURL)
+        _ = try store.saveImage(try makePNG(), named: "a.png")
+        try Data("not json".utf8).write(to: storeURL)
+        try fm.setAttributes([.posixPermissions: 0o300], ofItemAtPath: store.filesDirectory.path)
+
+        _ = makeManager(in: dir)
+
+        XCTAssertFalse(fm.fileExists(atPath: store.filesDirectory.path))
+        for name in try fm.contentsOfDirectory(atPath: dir.path) where name.hasPrefix("Recovered-") {
+            try fm.setAttributes(
+                [.posixPermissions: 0o700],
+                ofItemAtPath: dir.appendingPathComponent("\(name)/Files").path
+            )
+        }
+        XCTAssertTrue(fileNames(under: dir).contains("a.png"))
     }
 }

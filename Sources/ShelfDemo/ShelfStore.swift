@@ -52,8 +52,16 @@ final class ShelfStore {
     /// The temp dir won't do: macOS purges it, and the items go with it.
     let filesDirectory: URL
 
-    init(storeURL: URL = ShelfStore.defaultURL) {
+    private let trash: (URL) throws -> Void
+
+    init(
+        storeURL: URL = ShelfStore.defaultURL,
+        trash: @escaping (URL) throws -> Void = {
+            try FileManager.default.trashItem(at: $0, resultingItemURL: nil)
+        }
+    ) {
         self.storeURL = storeURL
+        self.trash = trash
         self.filesDirectory = storeURL.deletingLastPathComponent()
             .appendingPathComponent("Files", isDirectory: true)
     }
@@ -79,34 +87,58 @@ final class ShelfStore {
         return url
     }
 
-    /// Deletes saved files that no shelf uses any more. Meant for launch, when
-    /// there is no undo or drag left that could still need them.
+    /// Moves saved files that no shelf uses any more to the Trash. Meant for
+    /// launch, when there is no undo or drag left that could still need them.
     func removeUnusedFiles(keeping shelves: [Shelf]) {
         let fm = FileManager.default
-        let used = shelves.flatMap(\.items).compactMap { $0.fileURL?.standardizedFileURL.path }
+        let used = shelves.flatMap(\.items).compactMap { $0.fileURL.map(Self.comparablePath) }
         let entries = (try? fm.contentsOfDirectory(
             at: filesDirectory, includingPropertiesForKeys: nil
         )) ?? []
         for entry in entries {
-            let path = entry.standardizedFileURL.path
+            let path = Self.comparablePath(entry)
             guard !used.contains(where: { Self.overlaps($0, path) }) else { continue }
-            try? fm.removeItem(at: entry)
+            // rmdir only removes empty folders, which aren't worth a place in the Trash.
+            if rmdir(entry.path) != 0 { moveToTrash(entry) }
         }
     }
 
+    /// Saved files may be the only copy, so they are never deleted outright. A
+    /// file that can't be moved to the Trash stays where it is.
+    func moveToTrash(_ url: URL) {
+        do {
+            try trash(url)
+        } catch {
+            NSLog("Shelf: failed to move an unused file to the Trash: \(error)")
+        }
+    }
+
+    /// A path for telling whether two URLs lead to the same place. Links are
+    /// resolved and case is ignored, as macOS volumes usually do. Where case
+    /// does matter, the worst outcome is keeping a file that wasn't needed.
+    static func comparablePath(_ url: URL) -> String {
+        url.resolvingSymlinksInPath().standardizedFileURL.path.lowercased()
+    }
+
     /// True when both paths are the same or one is a folder containing the
-    /// other, so deleting either would affect both.
+    /// other, so removing either would affect both.
     static func overlaps(_ a: String, _ b: String) -> Bool {
-        a == b || a.hasPrefix(b + "/") || b.hasPrefix(a + "/")
+        a == b || contains(a, b) || contains(b, a)
+    }
+
+    static func contains(_ folder: String, _ path: String) -> Bool {
+        path.hasPrefix(folder.hasSuffix("/") ? folder : folder + "/")
     }
 
     /// Moves an unreadable store and the saved files into a folder of their
     /// own. Left in place, the store would be overwritten by the next save, and
-    /// the launch after that would delete the files as unused.
+    /// the launch after that would treat the files as unused.
     private func setAsideForRecovery() {
         let fm = FileManager.default
-        let savedFiles = (try? fm.contentsOfDirectory(atPath: filesDirectory.path)) ?? []
-        var leftovers = savedFiles.isEmpty ? [] : [filesDirectory]
+        // A folder that can't be listed may still hold files, so it counts too.
+        let hasSavedFiles = (try? fm.contentsOfDirectory(atPath: filesDirectory.path))
+            .map { !$0.isEmpty } ?? fm.fileExists(atPath: filesDirectory.path)
+        var leftovers = hasSavedFiles ? [filesDirectory] : []
         if fm.fileExists(atPath: storeURL.path) { leftovers.append(storeURL) }
         guard !leftovers.isEmpty else { return }
 

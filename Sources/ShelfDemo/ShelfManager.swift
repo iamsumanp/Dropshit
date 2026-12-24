@@ -161,18 +161,19 @@ final class ShelfManager: ObservableObject {
 
     /// Removes shelves whose last activity (most recent item add, falling back
     /// to shelf createdAt) is older than `days`. For each removed shelf, files
-    /// that the shelf owns (i.e. live in the store's files folder or our
-    /// temporary directory) are also deleted from disk, unless another shelf
-    /// still uses them, something inside them, or a folder they are in; files
-    /// originally from Finder or anywhere else are left untouched.
+    /// that the shelf owns are also cleaned up, unless another shelf still uses
+    /// them, something inside them, or a folder they are in: those in the
+    /// store's files folder go to the Trash, those in our temporary directory
+    /// are deleted. Files originally from Finder or anywhere else are left
+    /// untouched.
     /// Returns the IDs of the shelves that were pruned so callers can close
     /// any associated UI.
     @discardableResult
     func pruneShelves(olderThanDays days: Int) -> [UUID] {
         guard days > 0 else { return [] }
         let cutoff = Date().addingTimeInterval(-Double(days) * 86_400)
-        let ownedPaths = [store.filesDirectory, FileManager.default.temporaryDirectory]
-            .map { $0.standardizedFileURL.path + "/" }
+        let filesPath = ShelfStore.comparablePath(store.filesDirectory)
+        let tempPath = ShelfStore.comparablePath(FileManager.default.temporaryDirectory)
 
         let expired = shelves.filter { shelf in
             // Pinned shelves are exempt from auto-expiry regardless of age.
@@ -185,15 +186,18 @@ final class ShelfManager: ObservableObject {
         let ids = expired.map(\.id)
         let stillUsed = shelves.filter { !ids.contains($0.id) }
             .flatMap(\.items)
-            .compactMap { $0.fileURL?.standardizedFileURL.path }
+            .compactMap { $0.fileURL.map(ShelfStore.comparablePath) }
         for shelf in expired {
             for item in shelf.items {
                 guard let url = item.fileURL else { continue }
-                let path = url.standardizedFileURL.path
-                guard ownedPaths.contains(where: path.hasPrefix),
-                      !stillUsed.contains(where: { ShelfStore.overlaps($0, path) })
+                let path = ShelfStore.comparablePath(url)
+                guard !stillUsed.contains(where: { ShelfStore.overlaps($0, path) })
                 else { continue }
-                try? FileManager.default.removeItem(at: url)
+                if ShelfStore.contains(filesPath, path) {
+                    store.moveToTrash(url)
+                } else if ShelfStore.contains(tempPath, path) {
+                    try? FileManager.default.removeItem(at: url)
+                }
             }
         }
         shelves.removeAll { ids.contains($0.id) }
