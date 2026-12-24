@@ -76,4 +76,43 @@ final class ZipArchiverTests: XCTestCase {
         try ZipArchiver.archive(links, to: output)
         XCTAssertEqual(try entries(in: output), ["link (1).txt", "link.txt"])
     }
+
+    /// Mounts an empty 4 MB disk, so saving to it can really run out of space.
+    private func mountSmallDisk() throws -> URL {
+        func hdiutil(_ arguments: [String]) throws -> Int32 {
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: "/usr/bin/hdiutil")
+            process.arguments = arguments
+            process.standardOutput = FileHandle.nullDevice
+            process.standardError = FileHandle.nullDevice
+            try process.run()
+            process.waitUntilExit()
+            return process.terminationStatus
+        }
+        let image = dir.appendingPathComponent("disk.dmg").path
+        let volume = dir.appendingPathComponent("volume")
+        guard try hdiutil(["create", "-size", "4m", "-fs", "HFS+", "-volname", "ZipTest", image]) == 0,
+              try hdiutil(["attach", image, "-nobrowse", "-mountpoint", volume.path]) == 0
+        else { throw XCTSkip("Could not mount a test disk") }
+        addTeardownBlock { _ = try? hdiutil(["detach", volume.path, "-force"]) }
+        return volume
+    }
+
+    func test_existing_archive_survives_when_the_new_one_does_not_fit() throws {
+        let volume = try mountSmallDisk()
+        let output = volume.appendingPathComponent("out.zip")
+        try ZipArchiver.archive([try makeFile("old.txt")], to: output)
+        let big = dir.appendingPathComponent("big.bin")
+        var noise = Data(count: 8_000_000)  // Random, so zip can't shrink it.
+        noise.withUnsafeMutableBytes { arc4random_buf($0.baseAddress, $0.count) }
+        try noise.write(to: big)
+
+        XCTAssertThrowsError(try ZipArchiver.archive([big], to: output))
+        XCTAssertEqual(try entries(in: output), ["old.txt"])
+        let names = try FileManager.default.contentsOfDirectory(atPath: volume.path)
+        XCTAssertEqual(names.filter { $0.hasSuffix(".zip") }, ["out.zip"])
+
+        try ZipArchiver.archive([try makeFile("new.txt")], to: output)
+        XCTAssertEqual(try entries(in: output), ["new.txt"])
+    }
 }

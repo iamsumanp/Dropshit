@@ -74,10 +74,15 @@ enum ZipArchiver {
                 : detail)
         }
 
-        // Only replace an existing archive once the new one is complete.
-        if fm.fileExists(atPath: destination.path) {
-            try fm.removeItem(at: destination)
+        // Bring the new archive next to the destination first: from another
+        // volume that is a copy, which can fail. Renaming then replaces an
+        // existing archive in one step, so it is never lost.
+        let ready = destination.deletingLastPathComponent()
+            .appendingPathComponent(".Shelf-\(UUID().uuidString).zip")
+        defer { try? fm.removeItem(at: ready) }
+        try fm.moveItem(at: output, to: ready)
+        guard rename(ready.path, destination.path) == 0 else {
+            throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
         }
-        try fm.moveItem(at: output, to: destination)
     }
 }
