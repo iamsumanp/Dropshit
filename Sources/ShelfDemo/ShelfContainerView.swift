@@ -174,13 +174,19 @@ struct ShelfContainerView: View {
 
         // 2. File promises — sources like Mail, Photos, and some browsers
         // vend the file lazily via NSFilePromiseReceiver. The receiver writes
-        // the real bytes into our temp dir, then we add it to the shelf.
+        // the real bytes into our files folder, then we add it to the shelf.
         if let receivers = pasteboard.readObjects(
             forClasses: [NSFilePromiseReceiver.self], options: nil
         ) as? [NSFilePromiseReceiver], !receivers.isEmpty {
             let queue = OperationQueue()
             queue.qualityOfService = .userInitiated
-            let dest = FileManager.default.temporaryDirectory
+            let dest: URL
+            do {
+                dest = try manager.makeDropDirectory()
+            } catch {
+                NSLog("Shelf: failed to create a folder for dropped files: \(error)")
+                return false
+            }
             for receiver in receivers {
                 receiver.receivePromisedFiles(
                     atDestination: dest,
@@ -213,13 +219,9 @@ struct ShelfContainerView: View {
                 let hash = SHA256.hash(data: png)
                     .map { String(format: "%02x", $0) }
                     .joined().prefix(16)
-                let tmp = FileManager.default.temporaryDirectory
-                    .appendingPathComponent("Shelf-\(hash).png")
                 do {
-                    if !FileManager.default.fileExists(atPath: tmp.path) {
-                        try png.write(to: tmp)
-                    }
-                    manager.addFile(url: tmp, to: target)
+                    let url = try manager.saveImage(png, named: "Shelf-\(hash).png")
+                    manager.addFile(url: url, to: target)
                     staged = true
                 } catch {
                     NSLog("Shelf: failed to write dropped image: \(error)")

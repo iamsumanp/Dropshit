@@ -28,6 +28,9 @@ private struct PersistedStore: Codable {
 struct ShelfStoreContents {
     let shelves: [Shelf]
     let currentShelfID: UUID?
+    /// False when the store was missing or unreadable, or when an item's file
+    /// could not be found, so some files may belong to items we don't know of.
+    var isComplete = false
 }
 
 final class ShelfStore {
@@ -45,9 +48,50 @@ final class ShelfStore {
     }()
 
     private let storeURL: URL
+    /// Pasted and dropped content that has no file of its own is saved here.
+    /// The temp dir won't do: macOS purges it, and the items go with it.
+    let filesDirectory: URL
 
     init(storeURL: URL = ShelfStore.defaultURL) {
         self.storeURL = storeURL
+        self.filesDirectory = storeURL.deletingLastPathComponent()
+            .appendingPathComponent("Files", isDirectory: true)
+    }
+
+    // MARK: - Files
+
+    /// Saves image data under `name`, reusing the file if it is already there.
+    func saveImage(_ png: Data, named name: String) throws -> URL {
+        let fm = FileManager.default
+        try fm.createDirectory(at: filesDirectory, withIntermediateDirectories: true)
+        let url = filesDirectory.appendingPathComponent(name)
+        if !fm.fileExists(atPath: url.path) {
+            try png.write(to: url, options: .atomic)
+        }
+        return url
+    }
+
+    /// A new folder for one drop of promised files. Their names come from the
+    /// source app, so sharing a folder could overwrite an earlier item's file.
+    func makeDropDirectory() throws -> URL {
+        let url = filesDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        return url
+    }
+
+    /// Deletes saved files that no shelf uses any more. Meant for launch, when
+    /// there is no undo or drag left that could still need them.
+    func removeUnusedFiles(keeping shelves: [Shelf]) {
+        let fm = FileManager.default
+        let used = shelves.flatMap(\.items).compactMap { $0.fileURL?.standardizedFileURL.path }
+        let entries = (try? fm.contentsOfDirectory(
+            at: filesDirectory, includingPropertiesForKeys: nil
+        )) ?? []
+        for entry in entries {
+            let path = entry.standardizedFileURL.path
+            guard !used.contains(where: { $0 == path || $0.hasPrefix(path + "/") }) else { continue }
+            try? fm.removeItem(at: entry)
+        }
     }
 
     // MARK: - Save
@@ -111,6 +155,7 @@ final class ShelfStore {
 
         var resolvedShelves: [Shelf] = []
         var anyStale = false
+        var anyMissing = false
         let fm = FileManager.default
 
         for shelfRecord in payload.shelves {
@@ -143,6 +188,8 @@ final class ShelfStore {
                             isDirectory: isDir.boolValue
                         ))
                         if stale { anyStale = true }
+                    } else {
+                        anyMissing = true
                     }
                 } else if let text = record.text {
                     // Re-stage a temp .txt so the loaded snippet has a backing
@@ -157,6 +204,8 @@ final class ShelfStore {
                         thumbnail: nil,
                         createdAt: record.createdAt
                     ))
+                } else {
+                    anyMissing = true
                 }
             }
             resolvedShelves.append(Shelf(
@@ -171,7 +220,8 @@ final class ShelfStore {
 
         let contents = ShelfStoreContents(
             shelves: resolvedShelves,
-            currentShelfID: payload.currentShelfID
+            currentShelfID: payload.currentShelfID,
+            isComplete: !anyMissing
         )
 
         if anyStale {

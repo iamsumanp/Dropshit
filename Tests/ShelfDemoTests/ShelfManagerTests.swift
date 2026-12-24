@@ -171,4 +171,93 @@ final class ShelfManagerTests: XCTestCase {
         XCTAssertEqual(manager.items(of: shelfID).map(\.id), [item.id])
         XCTAssertEqual(try? String(contentsOf: backing, encoding: .utf8), text)
     }
+
+    // MARK: - Pasted and dropped content
+
+    private func makePNG() throws -> Data {
+        let rep = try XCTUnwrap(NSBitmapImageRep(
+            bitmapDataPlanes: nil, pixelsWide: 4, pixelsHigh: 4, bitsPerSample: 8,
+            samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+            colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0
+        ))
+        return try XCTUnwrap(rep.representation(using: .png, properties: [:]))
+    }
+
+    private func write(_ shelves: [Shelf], in dir: URL) {
+        ShelfStore(storeURL: dir.appendingPathComponent("store.json"))
+            .save(shelves: shelves, currentShelfID: nil)
+    }
+
+    func test_pasted_image_is_saved_next_to_the_store() throws {
+        let dir = try makeTempDir()
+        let (manager, shelfID) = makeManager(in: dir)
+        let pb = NSPasteboard(name: .init("ShelfManagerTests-\(UUID().uuidString)"))
+        defer { pb.releaseGlobally() }
+        pb.clearContents()
+        pb.setData(try makePNG(), forType: .png)
+
+        XCTAssertEqual(manager.addFromClipboard(to: shelfID, pasteboard: pb), 1)
+
+        let url = try XCTUnwrap(manager.items(of: shelfID).first?.fileURL)
+        XCTAssertEqual(
+            url.deletingLastPathComponent().standardizedFileURL.path,
+            dir.appendingPathComponent("Files").standardizedFileURL.path
+        )
+        XCTAssertTrue(FileManager.default.fileExists(atPath: url.path))
+    }
+
+    func test_launch_removes_only_unused_saved_files() throws {
+        let dir = try makeTempDir()
+        let store = ShelfStore(storeURL: dir.appendingPathComponent("store.json"))
+        let used = try store.saveImage(try makePNG(), named: "used.png")
+        let unused = try store.saveImage(try makePNG(), named: "unused.png")
+        let promised = try makeFile("mail.txt", in: try store.makeDropDirectory())
+        write([Shelf(items: [
+            ShelfItem(type: .image, fileURL: used), ShelfItem(type: .file, fileURL: promised),
+        ])], in: dir)
+
+        let (manager, shelfID) = makeManager(in: dir)
+
+        XCTAssertEqual(manager.items(of: shelfID).count, 2)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: used.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: promised.path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: unused.path))
+    }
+
+    func test_launch_keeps_saved_files_when_the_store_is_unreadable() throws {
+        let dir = try makeTempDir()
+        let storeURL = dir.appendingPathComponent("store.json")
+        let image = try ShelfStore(storeURL: storeURL).saveImage(try makePNG(), named: "a.png")
+        try Data("not json".utf8).write(to: storeURL)
+
+        _ = makeManager(in: dir)
+
+        XCTAssertTrue(FileManager.default.fileExists(atPath: image.path))
+    }
+
+    func test_expired_shelf_keeps_a_file_another_shelf_uses() throws {
+        let dir = try makeTempDir()
+        let store = ShelfStore(storeURL: dir.appendingPathComponent("store.json"))
+        let shared = try store.saveImage(try makePNG(), named: "shared.png")
+        let own = try store.saveImage(try makePNG(), named: "own.png")
+        let old = Date(timeIntervalSinceNow: -30 * 86_400)
+        write([
+            Shelf(items: [
+                ShelfItem(type: .image, fileURL: shared, createdAt: old),
+                ShelfItem(type: .image, fileURL: own, createdAt: old),
+            ], createdAt: old),
+            Shelf(items: [ShelfItem(type: .image, fileURL: shared)]),
+        ], in: dir)
+        let (manager, _) = makeManager(in: dir)
+
+        XCTAssertEqual(manager.pruneShelves(olderThanDays: 10).count, 1)
+
+        XCTAssertTrue(FileManager.default.fileExists(atPath: shared.path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: own.path))
+    }
+
+    func test_each_drop_gets_its_own_folder() throws {
+        let store = ShelfStore(storeURL: try makeTempDir().appendingPathComponent("store.json"))
+        XCTAssertNotEqual(try store.makeDropDirectory(), try store.makeDropDirectory())
+    }
 }
