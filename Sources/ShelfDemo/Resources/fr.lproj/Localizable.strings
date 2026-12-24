@@ -168,3 +168,4 @@
 "undo.clear-shelf" = "Annuler le vidage de l’étagère";
 "undo.move-to-trash" = "Annuler la mise à la corbeille";
 "undo.move-to-trash-count" = "Annuler la mise à la corbeille (%lld)";
+"settings.updates.unavailable" = "Cette version n’inclut pas les mises à jour automatiques. Téléchargez les nouvelles versions manuellement.";

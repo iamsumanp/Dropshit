@@ -31,7 +31,7 @@ struct ShelfStoreContents {
 }
 
 final class ShelfStore {
-    private let storeURL: URL = {
+    static let defaultURL: URL = {
         let fm = FileManager.default
         let base = (try? fm.url(
             for: .applicationSupportDirectory,
@@ -43,6 +43,12 @@ final class ShelfStore {
         try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
         return dir.appendingPathComponent("shelf.json")
     }()
+
+    private let storeURL: URL
+
+    init(storeURL: URL = ShelfStore.defaultURL) {
+        self.storeURL = storeURL
+    }
 
     // MARK: - Save
 

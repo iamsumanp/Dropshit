@@ -14,12 +14,11 @@ if [ -f scripts/.sparkle-public-key ]; then
   # shellcheck disable=SC1091
   source scripts/.sparkle-public-key
 fi
-if [ -z "${SPARKLE_PUBLIC_KEY:-}" ]; then
-  echo "ERROR: SPARKLE_PUBLIC_KEY is not set."
-  echo "Run the Sparkle generate_keys tool and write"
-  echo "  SPARKLE_PUBLIC_KEY=<key>"
-  echo "into scripts/.sparkle-public-key."
-  exit 1
+SPARKLE_PUBLIC_KEY="${SPARKLE_PUBLIC_KEY:-}"
+if [ -z "${SPARKLE_PUBLIC_KEY}" ]; then
+  echo "NOTE: SPARKLE_PUBLIC_KEY is not set — building without auto-update."
+  echo "      For an official release, put SPARKLE_PUBLIC_KEY=<key> (from the"
+  echo "      Sparkle generate_keys tool) into scripts/.sparkle-public-key."
 fi
 
 # Sparkle appcast feed — raw GitHub URL on main.
@@ -31,7 +30,7 @@ BUNDLE_ID="com.boski.dropshit"
 # VERSION drives both CFBundleShortVersionString and CFBundleVersion so the
 # value Sparkle compares (sparkle:version vs CFBundleVersion) lines up with
 # the same dotted form we publish in appcast.xml.
-VERSION="1.5.0"
+VERSION="${VERSION:-1.5.0}"
 MIN_OS="13.0"
 
 APP_DIR="dist/${APP_NAME}.app"
@@ -49,10 +48,16 @@ iconutil -c icns -o "Sources/${BIN_NAME}/Resources/AppIcon.icns" "${ICONSET_TMP}
 rm -rf "${ICONSET_TMP%/*}"
 
 echo "==> Building release binary"
-swift build -c release
+# Universal by default: the app supports macOS 13, which still runs on Intel.
+read -r -a ARCHS <<< "${ARCHS:-arm64 x86_64}"
+BUILD_FLAGS=(-c release)
+for arch in "${ARCHS[@]}"; do BUILD_FLAGS+=(--arch "${arch}"); done
+swift build "${BUILD_FLAGS[@]}"
+# Ask SwiftPM where the products went; the layout varies by toolchain and arch.
+BIN_DIR="$(swift build "${BUILD_FLAGS[@]}" --show-bin-path)"
 
 echo "==> Assembling .app bundle"
-cp ".build/release/${BIN_NAME}" "${APP_DIR}/Contents/MacOS/${APP_NAME}"
+cp "${BIN_DIR}/${BIN_NAME}" "${APP_DIR}/Contents/MacOS/${APP_NAME}"
 chmod +x "${APP_DIR}/Contents/MacOS/${APP_NAME}"
 
 # Swift Package Manager builds a binary that doesn't know it'll live inside
@@ -61,8 +66,18 @@ chmod +x "${APP_DIR}/Contents/MacOS/${APP_NAME}"
 install_name_tool -add_rpath @executable_path/../Frameworks "${APP_DIR}/Contents/MacOS/${APP_NAME}"
 
 if [ -d "Sources/${BIN_NAME}/Resources" ]; then
-  cp -R "Sources/${BIN_NAME}/Resources/." "${APP_DIR}/Contents/Resources/" 2>/dev/null || true
+  cp -R "Sources/${BIN_NAME}/Resources/." "${APP_DIR}/Contents/Resources/"
 fi
+
+# The app looks up its strings in SwiftPM's resource bundle at launch (see
+# LanguagePreference.resourceBundle) and traps when it is missing. It belongs
+# in Contents/Resources: content at the .app root breaks the code signature.
+RESOURCE_BUNDLE="${BIN_DIR}/${BIN_NAME}_${BIN_NAME}.bundle"
+if [ ! -d "${RESOURCE_BUNDLE}" ]; then
+  echo "ERROR: ${RESOURCE_BUNDLE} not found — swift build should have produced it."
+  exit 1
+fi
+cp -R "${RESOURCE_BUNDLE}" "${APP_DIR}/Contents/Resources/"
 
 echo "==> Embedding Sparkle.framework"
 # The Sparkle xcframework artifact ships in .build/artifacts/ after `swift
@@ -98,12 +113,18 @@ cat > "${APP_DIR}/Contents/Info.plist" <<PLIST
   <key>LSMinimumSystemVersion</key><string>${MIN_OS}</string>
   <key>LSUIElement</key><true/>
   <key>NSPrincipalClass</key><string>NSApplication</string>
-  <key>SUFeedURL</key><string>${SPARKLE_FEED_URL}</string>
-  <key>SUPublicEDKey</key><string>${SPARKLE_PUBLIC_KEY}</string>
+  <key>NSAppleEventsUsageDescription</key><string>Dropshit asks Finder to open the Get Info window for files on your shelf.</string>
   <key>SUEnableInstallerLauncherService</key><false/>
 </dict>
 </plist>
 PLIST
+
+# Without a public key Sparkle can't verify downloads, so leave the updater
+# unconfigured; UpdateController checks for the key before starting it.
+if [ -n "${SPARKLE_PUBLIC_KEY}" ]; then
+  plutil -insert SUFeedURL -string "${SPARKLE_FEED_URL}" "${APP_DIR}/Contents/Info.plist"
+  plutil -insert SUPublicEDKey -string "${SPARKLE_PUBLIC_KEY}" "${APP_DIR}/Contents/Info.plist"
+fi
 
 echo "==> Ad-hoc signing (inner-out)"
 SPARKLE_FX="${APP_DIR}/Contents/Frameworks/Sparkle.framework"
@@ -117,7 +138,7 @@ codesign --force --deep --sign - "${SPARKLE_FX}/Versions/Current/Updater.app" 2>
 codesign --force --deep --sign - "${SPARKLE_FX}/Versions/Current/Autoupdate" 2>/dev/null || true
 codesign --force --deep --sign - "${SPARKLE_FX}"
 codesign --force --deep --sign - "${APP_DIR}"
-codesign --verify --verbose=2 "${APP_DIR}" || true
+codesign --verify --deep --strict --verbose=2 "${APP_DIR}"
 
 echo "==> Building DMG"
 mkdir -p "${DMG_ROOT}"

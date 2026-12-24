@@ -168,3 +168,4 @@
 "undo.clear-shelf" = "Annulla svuota mensola";
 "undo.move-to-trash" = "Annulla sposta nel Cestino";
 "undo.move-to-trash-count" = "Annulla sposta nel Cestino (%lld)";
+"settings.updates.unavailable" = "Questa versione non include gli aggiornamenti automatici. Scarica manualmente le nuove versioni.";

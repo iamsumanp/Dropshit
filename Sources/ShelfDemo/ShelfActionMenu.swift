@@ -20,6 +20,18 @@ struct ShelfActionMenu: View {
     }
 }
 
+/// Quotes untrusted text, such as a file name, for use in AppleScript source.
+enum AppleScriptString {
+    static func literal(_ text: String) -> String {
+        // Backslashes first. Escaping only the quotes lets a name containing
+        // \" end the string early and run the rest of the name as code.
+        let escaped = text
+            .replacingOccurrences(of: "\\", with: "\\\\")
+            .replacingOccurrences(of: "\"", with: "\\\"")
+        return "\"\(escaped)\""
+    }
+}
+
 // MARK: - Actions target
 
 @MainActor
@@ -76,14 +88,7 @@ private final class ShelfActionTargets: NSObject {
     @objc func copyAll() {
         let pb = NSPasteboard.general
         pb.clearContents()
-        var objects: [NSPasteboardWriting] = []
-        for item in items {
-            if let url = item.fileURL, FileManager.default.fileExists(atPath: url.path) {
-                objects.append(url as NSURL)
-            } else if let text = item.textContent {
-                objects.append(text as NSString)
-            }
-        }
+        let objects = items.compactMap(\.pasteboardWriter)
         if !objects.isEmpty { pb.writeObjects(objects) }
     }
 
@@ -133,15 +138,15 @@ private final class ShelfActionTargets: NSObject {
         guard !urls.isEmpty else { return }
         // Cap to avoid spamming windows for huge shelves.
         for url in urls.prefix(8) {
-            let escaped = url.path.replacingOccurrences(of: "\"", with: "\\\"")
             let source = """
             tell application "Finder"
                 activate
-                open information window of (POSIX file "\(escaped)" as alias)
+                open information window of (POSIX file \(AppleScriptString.literal(url.path)) as alias)
             end tell
             """
             var error: NSDictionary?
             NSAppleScript(source: source)?.executeAndReturnError(&error)
+            if let error { NSLog("Shelf: Get Info failed — \(error)") }
         }
     }
 
@@ -155,64 +160,15 @@ private final class ShelfActionTargets: NSObject {
         guard !renamable.isEmpty else { return }
         guard let pattern = Self.promptBatchRename() else { return }
 
-        var failures: [(name: String, reason: String)] = []
-        var renamedCount = 0
-
-        // Files we're about to rename away — don't treat them as collisions.
-        let sourcePaths = Set(renamable.map { $0.1.standardizedFileURL.path })
-        var plannedPaths: Set<String> = []
-
-        for (i, pair) in renamable.enumerated() {
-            let number = i + 1
-            let url = pair.1
-            let ext = url.pathExtension
-            let dir = url.deletingLastPathComponent()
-
-            // Only insert a number when the pattern asks for it.
-            let baseName = pattern.contains("#")
-                ? pattern.replacingOccurrences(of: "#", with: "\(number)")
-                : pattern
-
-            var target = dir.appendingPathComponent(baseName)
-            if !ext.isEmpty { target.appendPathExtension(ext) }
-
-            // Disambiguate only when the intended name really collides.
-            var n = 2
-            while target.standardizedFileURL.path != url.standardizedFileURL.path {
-                let key = target.standardizedFileURL.path
-                let existsOnDisk = FileManager.default.fileExists(atPath: target.path)
-                    && !sourcePaths.contains(key)
-                if !plannedPaths.contains(key) && !existsOnDisk { break }
-                var cand = dir.appendingPathComponent("\(baseName) \(n)")
-                if !ext.isEmpty { cand.appendPathExtension(ext) }
-                target = cand
-                n += 1
-            }
-
-            plannedPaths.insert(target.standardizedFileURL.path)
-            guard target.standardizedFileURL.path != url.standardizedFileURL.path else {
-                continue
-            }
-
-            do {
-                try manager.renameItem(id: pair.0, to: target, in: shelfID)
-                renamedCount += 1
-            } catch {
-                failures.append((
-                    name: url.lastPathComponent,
-                    reason: (error as? LocalizedError)?.errorDescription
-                        ?? error.localizedDescription
-                ))
-            }
-        }
-
+        let plan = BatchRenamePlan.make(for: renamable, pattern: pattern)
+        let (renamedCount, failures) = manager.renameItems(plan, in: shelfID)
         if !failures.isEmpty {
             let alert = NSAlert()
             alert.messageText = renamedCount > 0
                 ? String(format: L("alert.batch-renamed.title"), renamedCount, failures.count)
                 : L("Batch Rename Failed")
             alert.informativeText = failures
-                .map { "• \($0.name) — \($0.reason)" }
+                .map { "• \($0.name) — \($0.error.localizedDescription)" }
                 .joined(separator: "\n")
             alert.alertStyle = .warning
             alert.addButton(withTitle: L("OK"))
@@ -230,72 +186,11 @@ private final class ShelfActionTargets: NSObject {
         panel.canCreateDirectories = true
         guard panel.runModal() == .OK, let dest = panel.url else { return }
 
-        try? FileManager.default.removeItem(at: dest)
-
-        // Stage the sources by hard-link (falls back to copy) into a temp dir,
-        // then run `zip -r` from that dir using basenames. This sidesteps
-        // `zip -j` path-junk warnings and avoids any TCC surprises from
-        // spawning zip with absolute paths into protected folders.
-        let staging = FileManager.default.temporaryDirectory
-            .appendingPathComponent("Shelf-zip-\(UUID().uuidString)")
-
-        do {
-            try FileManager.default.createDirectory(at: staging, withIntermediateDirectories: true)
-        } catch {
-            Self.showZipError(String(format: L("alert.zip.staging-failed"), error.localizedDescription))
-            return
-        }
-
-        var basenames: [String] = []
-        var seen: Set<String> = []
-        for src in urls {
-            let name = Self.uniqueName(for: src.lastPathComponent, in: &seen)
-            let link = staging.appendingPathComponent(name)
-            do {
-                try FileManager.default.linkItem(at: src, to: link)
-            } catch {
-                // Fall back to copy for cross-volume or permission cases.
-                do {
-                    try FileManager.default.copyItem(at: src, to: link)
-                } catch {
-                    Self.showZipError(String(format: L("alert.zip.stage-failed"), src.lastPathComponent, error.localizedDescription))
-                    try? FileManager.default.removeItem(at: staging)
-                    return
-                }
-            }
-            basenames.append(name)
-        }
-
         Task.detached {
-            let process = Process()
-            process.executableURL = URL(fileURLWithPath: "/usr/bin/zip")
-            process.currentDirectoryURL = staging
-            process.arguments = ["-r", dest.path] + basenames
-
-            let errPipe = Pipe()
-            process.standardError = errPipe
-            process.standardOutput = Pipe()
-
             do {
-                try process.run()
+                try ZipArchiver.archive(urls, to: dest)
             } catch {
-                try? FileManager.default.removeItem(at: staging)
-                await Self.showZipError(String(format: L("alert.zip.launch-failed"), error.localizedDescription))
-                return
-            }
-            process.waitUntilExit()
-
-            let errData = errPipe.fileHandleForReading.readDataToEndOfFile()
-            let errText = String(data: errData, encoding: .utf8)?
-                .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            let status = process.terminationStatus
-            try? FileManager.default.removeItem(at: staging)
-
-            if status != 0 {
-                let detail = errText.isEmpty
-                    ? String(format: L("alert.zip.exit-status"), Int(status))
-                    : errText
-                await Self.showZipError(detail)
+                await Self.showZipError(error.localizedDescription)
             }
         }
     }
@@ -307,26 +202,6 @@ private final class ShelfActionTargets: NSObject {
         alert.informativeText = detail
         alert.alertStyle = .warning
         alert.runModal()
-    }
-
-    private static func uniqueName(for name: String, in seen: inout Set<String>) -> String {
-        var candidate = name
-        if !seen.contains(candidate) {
-            seen.insert(candidate)
-            return candidate
-        }
-        let url = URL(fileURLWithPath: name)
-        let stem = url.deletingPathExtension().lastPathComponent
-        let ext = url.pathExtension
-        var i = 2
-        while true {
-            candidate = ext.isEmpty ? "\(stem) \(i)" : "\(stem) \(i).\(ext)"
-            if !seen.contains(candidate) {
-                seen.insert(candidate)
-                return candidate
-            }
-            i += 1
-        }
     }
 
     @objc func copyPath() {
@@ -409,7 +284,8 @@ private final class ShelfActionTargets: NSObject {
         alert.addButton(withTitle: L("Cancel"))
         guard alert.runModal() == .alertFirstButtonReturn else { return nil }
         let trimmed = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-        return trimmed.isEmpty ? nil : trimmed
+        // "/" would move the files to another folder; Finder maps it to ":".
+        return trimmed.isEmpty ? nil : trimmed.replacingOccurrences(of: "/", with: ":")
     }
 }
 
@@ -423,6 +299,7 @@ private final class ShelfActionNSMenu: NSMenu {
 enum ShelfActionMenuBuilder {
     static func make(manager: ShelfManager, shelfID: UUID) -> NSMenu {
         let menu = ShelfActionNSMenu()
+        menu.autoenablesItems = false  // honor the isEnabled values set below
         let targets = ShelfActionTargets(manager: manager, shelfID: shelfID)
         menu.targets = targets
 
@@ -642,6 +519,7 @@ enum ShelfActionMenuBuilder {
         hasFiles: Bool
     ) -> NSMenu {
         let menu = NSMenu()
+        menu.autoenablesItems = false
 
         menu.addItem(makeItem(
             title: L("Get Info"),

@@ -16,16 +16,23 @@ final class UpdateController {
     let updaterController: SPUStandardUpdaterController
 
     init() {
-        // startingUpdater: true → Sparkle begins its periodic check timer
-        //   immediately if SUEnableAutomaticChecks is on (default).
+        // startingUpdater → Sparkle begins its periodic check timer
+        //   immediately if SUEnableAutomaticChecks is on (default). Builds
+        //   without a public key (`swift run`, local DMGs) have no update
+        //   feed; starting the updater there would show an error alert.
         // userDriverDelegate: nil — the standard driver's defaults are fine
         //   (modal "Update available" prompt; auto-installs on quit if user
         //   chose "Install on Quit").
         updaterController = SPUStandardUpdaterController(
-            startingUpdater: true,
+            startingUpdater: Self.isConfigured,
             updaterDelegate: nil,
             userDriverDelegate: nil
         )
+    }
+
+    /// True when build-dmg.sh baked the feed's signing key into Info.plist.
+    static var isConfigured: Bool {
+        Bundle.main.object(forInfoDictionaryKey: "SUPublicEDKey") != nil
     }
 
     /// Bridges Sparkle's `SUEnableAutomaticChecks` UserDefaults key, which is

@@ -4,7 +4,7 @@ import Foundation
 /// the filesystem to test for existence.
 enum UniqueDestination {
     static func url(preferred: URL, fileManager: FileManager = .default) -> URL {
-        guard fileManager.fileExists(atPath: preferred.path) else { return preferred }
+        guard isTaken(preferred, fileManager) else { return preferred }
         let dir = preferred.deletingLastPathComponent()
         let ext = preferred.pathExtension
         let stem = preferred.deletingPathExtension().lastPathComponent
@@ -13,8 +13,14 @@ enum UniqueDestination {
             let withSuffix = "\(stem) (\(i))"
             var candidate = dir.appendingPathComponent(withSuffix)
             if !ext.isEmpty { candidate.appendPathExtension(ext) }
-            if !fileManager.fileExists(atPath: candidate.path) { return candidate }
+            if !isTaken(candidate, fileManager) { return candidate }
             i += 1
         }
+    }
+
+    /// `fileExists` follows symlinks, so it misses a broken one that still
+    /// occupies the name. `attributesOfItem` looks at the link itself.
+    private static func isTaken(_ url: URL, _ fileManager: FileManager) -> Bool {
+        (try? fileManager.attributesOfItem(atPath: url.path)) != nil
     }
 }

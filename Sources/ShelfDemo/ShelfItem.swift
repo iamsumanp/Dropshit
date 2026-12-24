@@ -99,6 +99,27 @@ struct ShelfItem: Identifiable, Equatable {
         }
     }
 
+    /// Rewrites a snippet's backing file if it is gone, at the path the item
+    /// already points to (which may have been renamed).
+    func restoreBackingFile() {
+        guard type == .text, let textContent, let fileURL,
+              !FileManager.default.fileExists(atPath: fileURL.path) else { return }
+        do {
+            try textContent.write(to: fileURL, atomically: true, encoding: .utf8)
+        } catch {
+            NSLog("Shelf: failed to restore text snippet file: \(error)")
+        }
+    }
+
+    /// What "Copy" puts on the pasteboard: the text itself for snippets (their
+    /// backing temp file is an implementation detail), otherwise the file.
+    var pasteboardWriter: NSPasteboardWriting? {
+        if type == .text, let textContent { return textContent as NSString }
+        guard let fileURL, FileManager.default.fileExists(atPath: fileURL.path)
+        else { return nil }
+        return fileURL as NSURL
+    }
+
     var byteSize: Int64? {
         if isDirectory { return cachedFolderBytes }
         guard let url = fileURL,
@@ -134,16 +155,11 @@ struct ShelfItem: Identifiable, Equatable {
         }
     }
 
-    /// Reads pixel dimensions from an image file's metadata (no pixel decode).
-    /// Works for RAW formats (CR2/NEF/ARW/DNG) too, via ImageIO.
+    /// Reads an image file's displayed pixel dimensions from its metadata (no
+    /// pixel decode). Works for RAW formats (CR2/NEF/ARW/DNG) too, via ImageIO.
     static func readImagePixelSize(url: URL) -> CGSize? {
-        guard let src = CGImageSourceCreateWithURL(url as CFURL, nil),
-              let props = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [CFString: Any],
-              let w = props[kCGImagePropertyPixelWidth] as? Int,
-              let h = props[kCGImagePropertyPixelHeight] as? Int,
-              w > 0, h > 0
-        else { return nil }
-        return CGSize(width: w, height: h)
+        CGImageSourceCreateWithURL(url as CFURL, nil)
+            .flatMap(UprightImage.displaySize(of:))
     }
 
     static func readPDFPageCount(url: URL) -> Int? {

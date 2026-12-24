@@ -94,8 +94,22 @@ enum LanguagePreference {
 
     private static var cachedBundle: Bundle?
 
+    /// SwiftPM's resource bundle. The generated `Bundle.module` accessor falls
+    /// back to the absolute build path of the machine that compiled the app
+    /// and traps when nothing is found, so a packaged .app must resolve its
+    /// own copy from Contents/Resources (put there by build-dmg.sh).
+    /// `Bundle.module` still covers `swift run` and tests.
+    private static let resourceBundle: Bundle = {
+        if let url = Bundle.main.resourceURL?
+            .appendingPathComponent("ShelfDemo_ShelfDemo.bundle"),
+           let bundle = Bundle(url: url) {
+            return bundle
+        }
+        return Bundle.module
+    }()
+
     private static func resolveActiveBundle() -> Bundle {
-        let module = Bundle.module
+        let module = resourceBundle
         let code: String
         switch current {
         case .system:

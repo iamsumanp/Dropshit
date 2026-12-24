@@ -33,6 +33,8 @@ final class OCRService: ObservableObject {
     }
 
     private struct QueuedTask {
+        /// Tells a cancelled run apart from a new one for the same item.
+        let runID = UUID()
         let itemID: UUID
         let shelfID: UUID
         let job: Job
@@ -96,7 +98,10 @@ final class OCRService: ObservableObject {
     private func run(_ task: QueuedTask) async {
         let progressClosure: @Sendable (Double) -> Void = { [weak self] p in
             Task { @MainActor [weak self] in
-                self?.progress[task.itemID] = p
+                // Ignore late updates from a finished or cancelled run.
+                guard let self, self.inFlight?.runID == task.runID,
+                      self.inFlightTask?.isCancelled == false else { return }
+                self.progress[task.itemID] = p
             }
         }
 
@@ -130,11 +135,22 @@ final class OCRService: ObservableObject {
     }
 
     private func finish(task: QueuedTask, result: Result<Job.Outcome, OCRError>) {
-        progress.removeValue(forKey: task.itemID)
+        // The item may have been cancelled and queued again in the meantime.
+        if !queue.contains(where: { $0.itemID == task.itemID }) {
+            progress.removeValue(forKey: task.itemID)
+        }
+        // Recognition can't be interrupted mid-page, so a cancelled task may
+        // still come back with a result.
+        let wasCancelled = inFlightTask?.isCancelled ?? false
         inFlight = nil
         inFlightTask = nil
 
         switch result {
+        case .success(let outcome) where wasCancelled:
+            if case .searchable(let url) = outcome {
+                try? FileManager.default.removeItem(at: url)
+            }
+            failed.send(.cancelled)
         case .success(.searchable(let url)):
             completedSearchable.send((url, task.shelfID))
         case .success(.text(let text)):
