@@ -172,8 +172,10 @@ final class ShelfManager: ObservableObject {
     func pruneShelves(olderThanDays days: Int) -> [UUID] {
         guard days > 0 else { return [] }
         let cutoff = Date().addingTimeInterval(-Double(days) * 86_400)
-        let filesPath = ShelfStore.comparablePath(store.filesDirectory)
-        let tempPath = ShelfStore.comparablePath(FileManager.default.temporaryDirectory)
+        // Links are not followed here: a link the user keeps elsewhere is theirs,
+        // even when it leads to one of our files.
+        let filesPath = store.filesDirectory.standardizedFileURL.path
+        let tempPath = FileManager.default.temporaryDirectory.standardizedFileURL.path
 
         let expired = shelves.filter { shelf in
             // Pinned shelves are exempt from auto-expiry regardless of age.
@@ -190,9 +192,10 @@ final class ShelfManager: ObservableObject {
         for shelf in expired {
             for item in shelf.items {
                 guard let url = item.fileURL else { continue }
-                let path = ShelfStore.comparablePath(url)
-                guard !stillUsed.contains(where: { ShelfStore.overlaps($0, path) })
+                let target = ShelfStore.comparablePath(url)
+                guard !stillUsed.contains(where: { ShelfStore.overlaps($0, target) })
                 else { continue }
+                let path = url.standardizedFileURL.path
                 if ShelfStore.contains(filesPath, path) {
                     store.moveToTrash(url)
                 } else if ShelfStore.contains(tempPath, path) {

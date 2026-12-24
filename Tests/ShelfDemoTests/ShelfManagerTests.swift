@@ -405,6 +405,35 @@ final class ShelfManagerTests: XCTestCase {
         )
     }
 
+    func test_expired_shelf_leaves_the_users_own_links_alone() throws {
+        let fm = FileManager.default
+        let dir = try makeTempDir()
+        let store = ShelfStore(storeURL: dir.appendingPathComponent("store.json"))
+        let (manager, _) = makeManager(in: dir)
+        let saved = try store.saveImage(try makePNG(), named: "saved.png")
+        let temporary = try makeFile("temporary.txt", in: dir)
+        // Outside the temp folder, where everything counts as ours.
+        let userFolder = try fm.url(
+            for: .cachesDirectory, in: .userDomainMask, appropriateFor: nil, create: true
+        ).appendingPathComponent("ShelfManagerTests-\(UUID().uuidString)")
+        try fm.createDirectory(at: userFolder, withIntermediateDirectories: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: userFolder) }
+        let old = Date(timeIntervalSinceNow: -30 * 86_400)
+        let shelfID = manager.createShelf()
+        let links = try [saved, temporary].map { target in
+            let link = userFolder.appendingPathComponent(target.lastPathComponent)
+            try fm.createSymbolicLink(at: link, withDestinationURL: target)
+            manager.addItem(ShelfItem(type: .file, fileURL: link, createdAt: old), to: shelfID)
+            return link
+        }
+
+        XCTAssertTrue(manager.pruneShelves(olderThanDays: 10).contains(shelfID))
+
+        for link in links {
+            XCTAssertNoThrow(try fm.destinationOfSymbolicLink(atPath: link.path), link.lastPathComponent)
+        }
+    }
+
     func test_the_root_folder_contains_every_path() {
         XCTAssertTrue(ShelfStore.overlaps("/", "/users/a.png"))
         XCTAssertFalse(ShelfStore.overlaps("/users/a", "/users/ab"))
