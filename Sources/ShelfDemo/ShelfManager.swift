@@ -64,6 +64,7 @@ final class ShelfManager: ObservableObject {
         self.store = store
         let loaded = store.load()
         self.shelves = loaded.shelves.isEmpty ? [Shelf()] : loaded.shelves
+        if loaded.isComplete { store.removeUnusedFiles(keeping: loaded.shelves) }
 
         for shelf in shelves {
             for item in shelf.items {
@@ -160,8 +161,10 @@ final class ShelfManager: ObservableObject {
 
     /// Removes shelves whose last activity (most recent item add, falling back
     /// to shelf createdAt) is older than `days`. For each removed shelf, files
-    /// that the shelf owns (i.e. live under our temporary directory) are also
-    /// deleted from disk; files originally from Finder or anywhere else are
+    /// that the shelf owns are also cleaned up, unless another shelf or Undo
+    /// still needs them, something inside them, or a folder they are in: those
+    /// in the store's files folder go to the Trash, those in our temporary
+    /// directory are deleted. Files originally from Finder or anywhere else are
     /// left untouched.
     /// Returns the IDs of the shelves that were pruned so callers can close
     /// any associated UI.
@@ -169,8 +172,10 @@ final class ShelfManager: ObservableObject {
     func pruneShelves(olderThanDays days: Int) -> [UUID] {
         guard days > 0 else { return [] }
         let cutoff = Date().addingTimeInterval(-Double(days) * 86_400)
-        let tempPath = FileManager.default.temporaryDirectory
-            .standardizedFileURL.path + "/"
+        // Links are not followed here: a link the user keeps elsewhere is theirs,
+        // even when it leads to one of our files.
+        let filesPath = store.filesDirectory.standardizedFileURL.path
+        let tempPath = FileManager.default.temporaryDirectory.standardizedFileURL.path
 
         let expired = shelves.filter { shelf in
             // Pinned shelves are exempt from auto-expiry regardless of age.
@@ -180,17 +185,39 @@ final class ShelfManager: ObservableObject {
         }
         guard !expired.isEmpty else { return [] }
 
-        for shelf in expired {
+        let ids = expired.map(\.id)
+        let remaining = shelves.filter { !ids.contains($0.id) }
+        let stillUsed = (remaining.flatMap(\.items) + undoItems(for: remaining))
+            .compactMap(\.fileURL).map(ShelfStore.comparablePaths)
+        // An item that can't be found might own any of the files, so keep them
+        // all. Clean-up at launch gets to them once it is found or given up.
+        let mayCleanUp = !store.hasUnresolvedItems(in: remaining)
+        for shelf in expired where mayCleanUp {
             for item in shelf.items {
                 guard let url = item.fileURL else { continue }
+                let paths = ShelfStore.comparablePaths(url)
+                guard !stillUsed.contains(where: { ShelfStore.overlap($0, paths) })
+                else { continue }
                 let path = url.standardizedFileURL.path
-                guard path.hasPrefix(tempPath) else { continue }
-                try? FileManager.default.removeItem(at: url)
+                if ShelfStore.contains(filesPath, path) {
+                    store.moveToTrash(url)
+                } else if ShelfStore.contains(tempPath, path) {
+                    try? FileManager.default.removeItem(at: url)
+                }
             }
         }
-        let ids = expired.map(\.id)
         shelves.removeAll { ids.contains($0.id) }
         return ids
+    }
+
+    /// The items Undo would put back on one of these shelves.
+    private func undoItems(for shelves: [Shelf]) -> [ShelfItem] {
+        switch undoSnapshot {
+        case .clearShelf(let id, let items), .moveToTrash(let id, let items, _):
+            return shelves.contains { $0.id == id } ? items : []
+        case nil:
+            return []
+        }
     }
 
     private func index(of shelfID: UUID) -> Int? {
@@ -559,9 +586,16 @@ final class ShelfManager: ObservableObject {
         return item
     }
 
+    func saveImage(_ png: Data, named name: String) throws -> URL {
+        try store.saveImage(png, named: name)
+    }
+
+    func makeDropDirectory() throws -> URL {
+        try store.makeDropDirectory()
+    }
+
     @discardableResult
-    func addFromClipboard(to shelfID: UUID) -> Int {
-        let pb = NSPasteboard.general
+    func addFromClipboard(to shelfID: UUID, pasteboard pb: NSPasteboard = .general) -> Int {
         var added = 0
 
         let fileURLs = (pb.readObjects(
@@ -584,10 +618,8 @@ final class ShelfManager: ObservableObject {
                     let bitmap = NSBitmapImageRep(data: tiff),
                     let png = bitmap.representation(using: .png, properties: [:])
                 else { continue }
-                let url = FileManager.default.temporaryDirectory
-                    .appendingPathComponent("Shelf-\(UUID().uuidString).png")
                 do {
-                    try png.write(to: url)
+                    let url = try saveImage(png, named: "Shelf-\(UUID().uuidString).png")
                     addFile(url: url, to: shelfID)
                     added += 1
                 } catch {
