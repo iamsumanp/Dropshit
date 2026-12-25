@@ -273,18 +273,20 @@ final class ShelfManagerTests: XCTestCase {
         XCTAssertTrue(fileNames(under: dir).contains("a.png"))
     }
 
-    /// Leaves a store whose only item is `image`, with a bookmark that can't be read.
-    private func writeStoreWithBrokenBookmark(to image: URL, in dir: URL) throws -> UUID {
+    /// Leaves a store whose last shelf holds `image`, with a bookmark that can't be read.
+    private func writeStoreWithBrokenBookmark(
+        to image: URL, after others: [Shelf] = [], in dir: URL
+    ) throws -> UUID {
         let shelf = Shelf(items: [ShelfItem(type: .image, fileURL: image)])
-        write([shelf], in: dir)
+        write(others + [shelf], in: dir)
         let storeURL = dir.appendingPathComponent("store.json")
         var json = try XCTUnwrap(
             JSONSerialization.jsonObject(with: Data(contentsOf: storeURL)) as? [String: Any]
         )
         var shelves = try XCTUnwrap(json["shelves"] as? [[String: Any]])
-        var items = try XCTUnwrap(shelves[0]["items"] as? [[String: Any]])
+        var items = try XCTUnwrap(shelves[others.count]["items"] as? [[String: Any]])
         items[0]["bookmark"] = Data("broken".utf8).base64EncodedString()
-        shelves[0]["items"] = items
+        shelves[others.count]["items"] = items
         json["shelves"] = shelves
         try JSONSerialization.data(withJSONObject: json).write(to: storeURL)
         return shelf.id
@@ -306,6 +308,89 @@ final class ShelfManagerTests: XCTestCase {
         manager.saveNow()
         _ = makeManager(in: dir)
         XCTAssertTrue(isInTrash("a.png", dir))
+    }
+
+    private func expiredShelf(holding url: URL) -> Shelf {
+        let old = Date(timeIntervalSinceNow: -30 * 86_400)
+        return Shelf(items: [ShelfItem(type: .file, fileURL: url, createdAt: old)], createdAt: old)
+    }
+
+    func test_expiry_keeps_a_file_that_an_unfound_item_may_own() throws {
+        let dir = try makeTempDir()
+        let store = ShelfStore(storeURL: dir.appendingPathComponent("store.json"))
+        let image = try store.saveImage(try makePNG(), named: "a.png")
+        _ = try writeStoreWithBrokenBookmark(to: image, after: [expiredShelf(holding: image)], in: dir)
+        let (manager, _) = makeManager(in: dir)
+
+        // Expire only the shelf that found its item, not the empty-looking one.
+        XCTAssertEqual(manager.pruneShelves(olderThanDays: 10).count, 1)
+
+        XCTAssertTrue(FileManager.default.fileExists(atPath: image.path))
+    }
+
+    func test_expiry_keeps_a_file_that_undo_would_bring_back() throws {
+        let dir = try makeTempDir()
+        let store = ShelfStore(storeURL: dir.appendingPathComponent("store.json"))
+        let image = try store.saveImage(try makePNG(), named: "a.png")
+        let recent = Shelf(items: [ShelfItem(type: .image, fileURL: image)])
+        write([expiredShelf(holding: image), recent], in: dir)
+        let (manager, _) = makeManager(in: dir)
+
+        manager.clear(shelfID: recent.id)
+        XCTAssertEqual(manager.pruneShelves(olderThanDays: 10).count, 1)
+        manager.performUndo()
+        manager.pruneMissingFiles()
+
+        XCTAssertEqual(manager.items(of: recent.id).map(\.fileURL?.lastPathComponent), ["a.png"])
+    }
+
+    func test_cleanup_keeps_a_link_inside_a_folder_on_a_shelf() throws {
+        let dir = try makeTempDir()
+        let store = ShelfStore(storeURL: dir.appendingPathComponent("store.json"))
+        _ = try store.saveImage(try makePNG(), named: "a.png")
+        let elsewhere = dir.appendingPathComponent("elsewhere")
+        try FileManager.default.createDirectory(at: elsewhere, withIntermediateDirectories: true)
+        let link = store.filesDirectory.appendingPathComponent("link")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: elsewhere)
+        write([Shelf(items: [
+            ShelfItem(type: .file, fileURL: store.filesDirectory, isDirectory: true),
+        ])], in: dir)
+
+        let (manager, _) = makeManager(in: dir)
+        XCTAssertNoThrow(
+            try FileManager.default.destinationOfSymbolicLink(atPath: link.path), "at launch"
+        )
+
+        let old = Date(timeIntervalSinceNow: -30 * 86_400)
+        let shelfID = manager.createShelf()
+        manager.addItem(ShelfItem(type: .file, fileURL: link, createdAt: old), to: shelfID)
+        XCTAssertEqual(manager.pruneShelves(olderThanDays: 10), [shelfID])
+        XCTAssertNoThrow(
+            try FileManager.default.destinationOfSymbolicLink(atPath: link.path), "on expiry"
+        )
+    }
+
+    func test_an_unreadable_store_is_not_overwritten_when_it_cannot_be_set_aside() throws {
+        let fm = FileManager.default
+        let dir = try makeTempDir()
+        let storeURL = dir.appendingPathComponent("store.json")
+        let image = try ShelfStore(storeURL: storeURL).saveImage(try makePNG(), named: "a.png")
+        try Data("not json".utf8).write(to: storeURL)
+
+        // Read-only, so nothing can be moved out of the way at first.
+        try fm.setAttributes([.posixPermissions: 0o500], ofItemAtPath: dir.path)
+        let (manager, _) = makeManager(in: dir)
+        try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: dir.path)
+        manager.saveNow()
+
+        XCTAssertEqual(try String(contentsOf: storeURL, encoding: .utf8), "not json")
+        XCTAssertTrue(fm.fileExists(atPath: image.path))
+
+        // The next launch can set both aside, and saving works again.
+        relaunchTwice(in: dir)
+        XCTAssertTrue(fileNames(under: dir).contains("a.png"))
+        XCTAssertFalse(isInTrash("a.png", dir))
+        XCTAssertNotEqual(try String(contentsOf: storeURL, encoding: .utf8), "not json")
     }
 
     func test_a_missing_file_from_elsewhere_does_not_stop_cleanup() throws {

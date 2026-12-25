@@ -57,6 +57,9 @@ final class ShelfStore {
     /// are written back on every save, so their files stay safe until they are
     /// found again or the shelf is closed.
     private var unresolvedItems: [UUID: [PersistedShelfItem]] = [:]
+    /// True when an unreadable store could not be set aside. Nothing is saved
+    /// until a later launch manages it, since saving would overwrite the store.
+    private var recoveryFailed = false
 
     init(
         storeURL: URL = ShelfStore.defaultURL,
@@ -95,13 +98,13 @@ final class ShelfStore {
     /// launch, when there is no undo or drag left that could still need them.
     func removeUnusedFiles(keeping shelves: [Shelf]) {
         let fm = FileManager.default
-        let used = shelves.flatMap(\.items).compactMap { $0.fileURL.map(Self.comparablePath) }
+        let used = shelves.flatMap(\.items).compactMap(\.fileURL).map(Self.comparablePaths)
         let entries = (try? fm.contentsOfDirectory(
             at: filesDirectory, includingPropertiesForKeys: nil
         )) ?? []
         for entry in entries {
-            let path = Self.comparablePath(entry)
-            guard !used.contains(where: { Self.overlaps($0, path) }) else { continue }
+            let paths = Self.comparablePaths(entry)
+            guard !used.contains(where: { Self.overlap($0, paths) }) else { continue }
             // rmdir only removes empty folders, which aren't worth a place in the Trash.
             if rmdir(entry.path) != 0 { moveToTrash(entry) }
         }
@@ -117,11 +120,22 @@ final class ShelfStore {
         }
     }
 
-    /// A path for telling whether two URLs lead to the same place. Links are
-    /// resolved and case is ignored, as macOS volumes usually do. Where case
-    /// does matter, the worst outcome is keeping a file that wasn't needed.
-    static func comparablePath(_ url: URL) -> String {
-        url.resolvingSymlinksInPath().standardizedFileURL.path.lowercased()
+    /// The paths for telling whether two URLs lead to the same place: where the
+    /// file is, and where it leads if there are links. Case is ignored, as macOS
+    /// volumes usually do. Where case does matter, the worst outcome is keeping
+    /// a file that wasn't needed.
+    static func comparablePaths(_ url: URL) -> [String] {
+        [url, url.resolvingSymlinksInPath()].map { $0.standardizedFileURL.path.lowercased() }
+    }
+
+    static func overlap(_ a: [String], _ b: [String]) -> Bool {
+        a.contains { path in b.contains { overlaps(path, $0) } }
+    }
+
+    /// Whether any of these shelves has an item that could not be found but may
+    /// own a saved file.
+    func hasUnresolvedItems(in shelves: [Shelf]) -> Bool {
+        shelves.contains { unresolvedItems[$0.id] != nil }
     }
 
     /// True when both paths are the same or one is a folder containing the
@@ -155,13 +169,15 @@ final class ShelfStore {
             }
             NSLog("Shelf: the saved shelves could not be read; kept them in \(recovered.path)")
         } catch {
-            NSLog("Shelf: failed to set aside the unreadable store: \(error)")
+            recoveryFailed = true
+            NSLog("Shelf: failed to set aside the unreadable store, so nothing will be saved: \(error)")
         }
     }
 
     // MARK: - Save
 
     func save(shelves: [Shelf], currentShelfID: UUID?) {
+        guard !recoveryFailed else { return }
         let records = shelves.map { shelf in
             PersistedShelf(
                 id: shelf.id,
@@ -215,13 +231,14 @@ final class ShelfStore {
     private func mayOwnSavedFile(_ bookmark: Data) -> Bool {
         guard let path = URL.resourceValues(forKeys: [.pathKey], fromBookmarkData: bookmark)?.path
         else { return true }
-        return Self.overlaps(
-            Self.comparablePath(URL(fileURLWithPath: path)), Self.comparablePath(filesDirectory)
+        return Self.overlap(
+            Self.comparablePaths(URL(fileURLWithPath: path)), Self.comparablePaths(filesDirectory)
         )
     }
 
     func load() -> ShelfStoreContents {
         unresolvedItems = [:]
+        recoveryFailed = false
         guard let data = try? Data(contentsOf: storeURL),
               let payload = try? JSONDecoder().decode(PersistedStore.self, from: data)
         else {

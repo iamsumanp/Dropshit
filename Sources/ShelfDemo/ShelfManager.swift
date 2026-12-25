@@ -161,11 +161,11 @@ final class ShelfManager: ObservableObject {
 
     /// Removes shelves whose last activity (most recent item add, falling back
     /// to shelf createdAt) is older than `days`. For each removed shelf, files
-    /// that the shelf owns are also cleaned up, unless another shelf still uses
-    /// them, something inside them, or a folder they are in: those in the
-    /// store's files folder go to the Trash, those in our temporary directory
-    /// are deleted. Files originally from Finder or anywhere else are left
-    /// untouched.
+    /// that the shelf owns are also cleaned up, unless another shelf or Undo
+    /// still needs them, something inside them, or a folder they are in: those
+    /// in the store's files folder go to the Trash, those in our temporary
+    /// directory are deleted. Files originally from Finder or anywhere else are
+    /// left untouched.
     /// Returns the IDs of the shelves that were pruned so callers can close
     /// any associated UI.
     @discardableResult
@@ -186,14 +186,17 @@ final class ShelfManager: ObservableObject {
         guard !expired.isEmpty else { return [] }
 
         let ids = expired.map(\.id)
-        let stillUsed = shelves.filter { !ids.contains($0.id) }
-            .flatMap(\.items)
-            .compactMap { $0.fileURL.map(ShelfStore.comparablePath) }
-        for shelf in expired {
+        let remaining = shelves.filter { !ids.contains($0.id) }
+        let stillUsed = (remaining.flatMap(\.items) + undoItems(for: remaining))
+            .compactMap(\.fileURL).map(ShelfStore.comparablePaths)
+        // An item that can't be found might own any of the files, so keep them
+        // all. Clean-up at launch gets to them once it is found or given up.
+        let mayCleanUp = !store.hasUnresolvedItems(in: remaining)
+        for shelf in expired where mayCleanUp {
             for item in shelf.items {
                 guard let url = item.fileURL else { continue }
-                let target = ShelfStore.comparablePath(url)
-                guard !stillUsed.contains(where: { ShelfStore.overlaps($0, target) })
+                let paths = ShelfStore.comparablePaths(url)
+                guard !stillUsed.contains(where: { ShelfStore.overlap($0, paths) })
                 else { continue }
                 let path = url.standardizedFileURL.path
                 if ShelfStore.contains(filesPath, path) {
@@ -205,6 +208,16 @@ final class ShelfManager: ObservableObject {
         }
         shelves.removeAll { ids.contains($0.id) }
         return ids
+    }
+
+    /// The items Undo would put back on one of these shelves.
+    private func undoItems(for shelves: [Shelf]) -> [ShelfItem] {
+        switch undoSnapshot {
+        case .clearShelf(let id, let items), .moveToTrash(let id, let items, _):
+            return shelves.contains { $0.id == id } ? items : []
+        case nil:
+            return []
+        }
     }
 
     private func index(of shelfID: UUID) -> Int? {
